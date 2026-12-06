@@ -71,9 +71,19 @@ def test_resolver_verifies_every_record(b: Bundle, policy: str) -> None:
     assert status_line(r).startswith("post-quantum signatures verified")
 
 
-def test_trust_inline_pub_counts_vote_pub(b: Bundle) -> None:
+def test_trust_inline_pub_counts_receipt_pub_never_vote_pub(b: Bundle) -> None:
+    """`pq_trust_inline_pub` is trust on first use of a key the Ed25519 signer put
+    in a receipt's signed body. A vote's sidecar is outside Ed25519, so its `pub`
+    never counts, whatever the switch says."""
     r = check(b, pq_policy="pq-required", pq_trust_inline_pub=True)
+    assert not r.ok and r.stage == "pq_signature"
+    assert [(c.role, c.reason) for c in r.pq_checks][-1] == ("vote", "key-untrusted")
+    reviewers_only = issuer_key_resolver(
+        {i.did: b.pq[i.did].public_key_bytes() for i in (b.owner, b.second)}
+    )
+    r = check(b, pq_policy="pq-required", pq_key_resolver=reviewers_only, pq_trust_inline_pub=True)
     assert r.ok and r.pq_status == "verified" and r.pq_key_source == "inline"
+    assert [c.key_source for c in r.pq_checks] == ["inline", "resolver", "resolver", "resolver"]
 
 
 def test_legacy_bundle_without_containers(b: Bundle) -> None:

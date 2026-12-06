@@ -269,14 +269,23 @@ def test_pins_only_after_the_last_stage(panel: Panel) -> None:
     assert res.ok and all(s.get(i.did) is not None for i in (AGENT, R1, R2))
 
 
-def test_witness_with_inline_key_is_never_pinned(panel: Panel) -> None:
-    s = store()
+def test_inline_keys_are_pinned_only_on_explicit_trust(panel: Panel) -> None:
     approval = panel.approval([(R1, True), (R2, True)])
+    s = store()
     q = verify_quorum(approval, m=2, trusted=TRUSTED, pq_binding_store=s, pq_pin_new=True)
-    assert q.ok
-    # The gesture's inline key is covered by its Ed25519 signature (TOFU under auto);
-    # R2's witness key is named only by its own sidecar and is not pinned.
-    assert s.get(R1.did) is not None and s.get(R2.did) is None
+    # Accepted on Ed25519, but no key named only by a record's own `pub` is pinned.
+    assert q.ok and s.get(R1.did) is None and s.get(R2.did) is None
+    q = verify_quorum(
+        approval,
+        m=2,
+        trusted=TRUSTED,
+        pq_binding_store=s,
+        pq_pin_new=True,
+        pq_trust_inline_pub=True,
+    )
+    # Trust on first use: the gesture's key, which its Ed25519 signature covers, is
+    # pinned. R2's witness key is named only by its own sidecar and never is.
+    assert q.ok and s.get(R1.did) is not None and s.get(R2.did) is None
 
 
 # ── hostile records never raise ──────────────────────────────────────────────

@@ -48,7 +48,9 @@ Threat model, in brief:
   the Ed25519 signature, which does not cover it. `pq-required` still requires it and
   checks it under the reviewer's trusted key; the co-signature names the role, the
   reviewer and a digest of exactly what the Ed25519 signature signs, so it cannot be
-  moved between votes, witnesses or reviewers.
+  moved between votes, witnesses or reviewers. A key named only inside the
+  co-signature is never trusted or pinned: anyone relaying the record could have put
+  it there.
 - **Downgrade.** Under `auto` a record without a post-quantum signature is accepted on
   Ed25519 and reported `not-checked`, never `verified`. Removing a receipt's container
   breaks its Ed25519 signature; removing a vote's does not, which is why `pq-required`

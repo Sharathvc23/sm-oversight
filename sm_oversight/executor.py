@@ -14,7 +14,9 @@ from sm_arp import Identity, chain_link
 
 from .exact import Policy, Receipt, _digest, check_bundle
 from .pq import PQContext, PQKeyResolver
+from .quorum import HOSTILE_INPUT_ERRORS
 from .verify import OversightResult, finish
+from .wire import validate_value
 
 if TYPE_CHECKING:
     from sm_signing import BindingStore
@@ -66,11 +68,22 @@ class Executor:
     def reserve(
         self, proposal: Receipt, decision: Receipt, votes: list[dict[str, Any]], outgoing: Receipt
     ) -> OversightResult:
+        """Check the bundle and record the reservation, atomically.
+
+        Returns a rejection, never raises, for hostile input. Pins from
+        ``pq_pin_new`` are written last: after every check and after the
+        reservation row is written inside the open transaction. A pin conflict
+        rolls the row back, and a failed row write leaves no pin."""
         pq = PQContext.of(**self._pq_options)
+        try:
+            # Bounded before it is copied: deepcopy of hostile nesting would recurse.
+            validate_value(outgoing)
+            outgoing = deepcopy(outgoing)
+        except HOSTILE_INPUT_ERRORS:
+            return finish(pq, OversightResult(False, "evidence", "malformed or invalid evidence"))
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             now = datetime.now(UTC)
-            outgoing = deepcopy(outgoing)
             check = check_bundle(proposal, decision, votes, self.policy, outgoing, at=now, pq=pq)
             if not check.ok:
                 return finish(pq, check)
@@ -78,11 +91,6 @@ class Executor:
             existing = db.execute("SELECT state FROM uses WHERE proposal=?", (key,)).fetchone()
             if existing:
                 return finish(pq, OversightResult(False, existing[0], "proposal already recorded"))
-            # Every check has accepted: this is where a pin from pq_pin_new is
-            # written, before the reservation, so a pin conflict reserves nothing.
-            reserved = finish(pq, OversightResult(True, "reserved", key))
-            if not reserved.ok:
-                return reserved
             db.execute(
                 "INSERT INTO uses(proposal,decision,state,reserved_at,"
                 "operation,request_digest,executor)"
@@ -97,6 +105,12 @@ class Executor:
                     self.policy.executor,
                 ),
             )
+            # Every check has accepted and the row is written (not yet committed):
+            # this is where a pin from pq_pin_new is written. A pin conflict rolls
+            # the row back, so it reserves nothing.
+            reserved = finish(pq, OversightResult(True, "reserved", key))
+            if not reserved.ok:
+                db.rollback()
             return reserved
 
     def withdraw(self, proposal_digest: str) -> bool:

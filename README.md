@@ -2,7 +2,7 @@
 
 Verify an owner's or review panel's approval for an exact agent request before the executor makes an external change. The executor supplies its own policy, clock and outgoing arguments. The example books a simulated flight with separate owner, agent and airline keys.
 
-Requires `sm-arp>=0.4.0`. Install from a pinned Git commit or run `pip install -e '.[dev]'` in a checkout, then `python examples/propose_approve_verify.py`. The example rejects a changed price and a duplicate booking and verifies the signed executor outcome.
+Requires `sm-arp>=0.4.0,<0.5`. Install from a pinned Git commit or run `pip install -e '.[dev]'` in a checkout, then `python examples/propose_approve_verify.py`. The example rejects a changed price and a duplicate booking and verifies the signed executor outcome.
 
 ## Integration
 
@@ -36,8 +36,9 @@ print(result.ok, result.pq_status, result.pq_reason, result.pq_key_source)
 - Issuing: `propose`, `decide`, `record_outcome`, `vote`, `build_oversight_approval`, `build_oversight_decision` and `add_witness` take `pq_signer` and `include_pq_pub` (default true; false leaves the 1,952-byte key out, and the verifier then needs a resolver).
 - Verifying: `preflight`, `inspect_outcome`, `Executor(...)`, `owner.review`, `verify_quorum` and `inspect_legacy` take `pq_policy` (`classical`, `auto` (default), `pq-required`), `pq_key_resolver(signer_did, alg, kid)`, `pq_binding_store`, `pq_trust_inline_pub` and `pq_pin_new`. The same settings apply to every record the verdict rests on. The owner terminal takes `--pq-policy` and `--pq-keys keys.json` (`{"<did:key>": "<multibase ML-DSA key>"}`) and prints the post-quantum status.
 - Results report the post-quantum outcome separately from `ok`: `pq_present`, `pq_status` (`verified` / `failed` / `not-checked`), `pq_reason`, `pq_key_source`, `pq_checks`. `ok=True` with `not-checked` means the verdict rests on Ed25519 only.
-- Receipts carry the container in `extensions`, covered by the Ed25519 signature. Votes and witness entries carry it as a `hybrid_signatures` member that the Ed25519 signature does not cover; their post-quantum key must come from your resolver or a pin, and only `pq-required` (or a pin) notices if it was removed.
-- `pq-required` needs keys you trust: a resolver or pinned keys. Configure or pin them early; once Ed25519 can be forged, a key binding is only as good as the record of it made before then.
+- Receipts carry the container in `extensions`, covered by the Ed25519 signature. Votes and witness entries carry it as a `hybrid_signatures` member that the Ed25519 signature does not cover; their post-quantum key must come from your resolver or a pin (never from the entry's own `pub`, whatever `pq_trust_inline_pub` says), and only `pq-required` (or a pin) notices if it was removed.
+- `pq-required` needs keys you trust: a resolver or pinned keys, one ML-DSA key per reviewer. Configure or pin them early; once Ed25519 can be forged, a key binding is only as good as the record of it made before then. `pq_pin_new` pins only keys from the resolver; a receipt's own `pub` is pinned only with `pq_trust_inline_pub=True` (trust on first use), a vote's or witness's never.
+- A rejected verdict is never reported as post-quantum verified (`pq_reason="verdict-rejected"`). The owner terminal signs with Ed25519 only, so under `--pq-policy pq-required` it checks and then stops without signing, and says why.
 
 Verifiers from 0.3 accept hybrid records unchanged. Details, wire layout and limits: [SPEC.md](SPEC.md), "Post-quantum signatures". Vectors: `conformance/pq/`.
 

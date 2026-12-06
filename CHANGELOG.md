@@ -48,6 +48,31 @@ and behaves as before without the new extra.
   longer than 64 characters before decoding it.
 - CI installs the `pq` extra and fails if it is missing; a second job runs the
   suite without it.
+- The sm-arp dependency is capped: `sm-arp>=0.4.0,<0.5`. sm-arp 0.5 runs a
+  post-quantum check of its own inside the verifiers this package calls, so the
+  caller's `pq_policy` would not be the only one applied. Support for sm-arp 0.5
+  comes in a later release.
+- `Executor.reserve` returns a rejection (stage `evidence`) for deeply nested
+  `outgoing` instead of raising `RecursionError`.
+- The owner terminal ends with a message, not a traceback, for a rejected
+  proposal or a bad `--pq-keys` file, and under `--pq-policy pq-required` it
+  checks and then stops without signing, saying why (it signs with Ed25519 only).
+
+### Security
+- A vote's or witness entry's own `pub` is never trusted and never pinned, whatever
+  `pq_trust_inline_pub` says; `pq_trust_inline_pub` applies to receipts only.
+  (Found in review before release: with it, anyone relaying a vote could attach a
+  sidecar of their own that passed `pq-required` and, with `pq_pin_new`, was pinned
+  to the reviewer.)
+- `pq_pin_new` pins a receipt key named only by its own `pub` only with
+  `pq_trust_inline_pub=True`. When a resolver is given and has no key for a
+  receipt's signer, the receipt's `pub` is not used instead (`key-untrusted`).
+- Pins are all or none: every staged signer is checked before the first write,
+  commits are serialised within a process, and `Executor.reserve` writes pins after
+  the reservation row in the same transaction (a pin conflict rolls the row back;
+  a failed row write leaves no pin).
+- A rejected verdict never reports `pq_status="verified"`: it reports
+  `not-checked` / `verdict-rejected`, and `status_line` says "verdict REJECTED".
 
 ## [0.3.0] — 2026-11-11
 

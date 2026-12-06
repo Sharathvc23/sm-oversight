@@ -21,8 +21,8 @@ Two kinds of record carry it, in two places (SPEC.md, "Post-quantum signatures")
   point, so the container travels next to it, as the member
   ``hybrid_signatures`` of the vote or witness object. It is NOT covered by the
   Ed25519 signature: removing it leaves a valid classical co-signature. Because
-  of that, a co-signature's own ``pub`` is never trusted unless the verifier
-  says so (``pq_trust_inline_pub``); its key must come from the resolver or a pin.
+  of that, a co-signature's own ``pub`` is never trusted and never pinned, whatever
+  ``pq_trust_inline_pub`` says; its key must come from the resolver or a pin.
 
 The profile itself (container layout, signing input, policies, key binding) is
 implemented by the ``sm-signing`` package, installed by the optional ``pq``
@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -79,6 +80,10 @@ PQ_STATUSES = (PQ_VERIFIED, PQ_FAILED, PQ_NOT_CHECKED)
 #: ``pq_reason`` when the post-quantum check did not run: verification stopped
 #: before it.
 PQ_NOT_EVALUATED = "not-evaluated"
+
+#: ``pq_reason`` of a rejected verdict whose records checked so far all verified:
+#: a rejected verdict is never reported ``verified``.
+PQ_VERDICT_REJECTED = "verdict-rejected"
 
 #: ``pq_key_source`` values: where the ML-DSA key behind ``pq_status`` came from.
 PQ_KEY_RESOLVER = "resolver"
@@ -387,29 +392,52 @@ class PinStage:
     def restore(self, snapshot: dict[str, PinnedBinding]) -> None:
         self._staged = dict(snapshot)
 
+    def discard(self) -> None:
+        """Drop every staged pin without writing it."""
+        self._staged = {}
+
     def commit(self) -> str | None:
-        """Write the staged pins. ``None`` on success, else why one was refused."""
+        """Write the staged pins, all or none. ``None`` on success, else why one
+        was refused (and then none was written by this call).
+
+        Every staged subject is checked against the store before the first write,
+        and commits made through this module are serialised, so two
+        verifications in one process cannot interleave their pins. The
+        ``BindingStore`` protocol has no way to remove a pin, so one case remains:
+        a pin for one of these subjects written by other code between the check
+        and the write. Then this verdict is rejected; pins of the other subjects
+        already written stay, and each of them is a key that verified for its
+        own signer under a resolver, a pin, or explicit trust on first use.
+        """
         from sm_signing import BindingConflict
 
         staged, self._staged = self._staged, {}
-        for subject, binding in staged.items():
-            current = self._store.get(subject)
-            if current is not None and (current.alg, current.kid) != (binding.alg, binding.kid):
-                return (
-                    f"{subject} was pinned to {current.alg} {current.kid} while this "
-                    f"record was being verified; refusing {binding.alg} {binding.kid}"
-                )
-        for subject, binding in staged.items():
-            try:
-                written = self._store.pin(subject, binding.alg, binding.kid, pub=binding.pub)
-            except BindingConflict as exc:
-                return str(exc)
-            if (written.alg, written.kid) != (binding.alg, binding.kid):
-                return (
-                    f"{subject} is pinned to {written.alg} {written.kid}; "
-                    f"refusing {binding.alg} {binding.kid}"
-                )
+        with _COMMIT_LOCK:
+            for subject, binding in staged.items():
+                current = self._store.get(subject)
+                if current is not None and (current.alg, current.kid) != (
+                    binding.alg,
+                    binding.kid,
+                ):
+                    return (
+                        f"{subject} was pinned to {current.alg} {current.kid} while this "
+                        f"record was being verified; refusing {binding.alg} {binding.kid}"
+                    )
+            for subject, binding in staged.items():
+                try:
+                    written = self._store.pin(subject, binding.alg, binding.kid, pub=binding.pub)
+                except BindingConflict as exc:
+                    return str(exc)
+                if (written.alg, written.kid) != (binding.alg, binding.kid):
+                    return (
+                        f"{subject} is pinned to {written.alg} {written.kid}; "
+                        f"refusing {binding.alg} {binding.kid}"
+                    )
         return None
+
+
+#: Serialises :meth:`PinStage.commit` within the process (see its docstring).
+_COMMIT_LOCK = threading.Lock()
 
 
 _SOURCE_STRENGTH = {PQ_KEY_INLINE: 0, PQ_KEY_PINNED: 1, PQ_KEY_RESOLVER: 2}
@@ -462,11 +490,23 @@ def pq_fields(checks: Sequence[PQCheck]) -> dict[str, Any]:
 def status_line(result: Any) -> str:
     """One line for a tool to print about a verdict's post-quantum status.
 
-    Never says "verified" for a signature that was present but not checked.
+    Never says "verified" for a signature that was present but not checked, nor
+    for a rejected verdict.
     """
     status = getattr(result, "pq_status", PQ_NOT_CHECKED)
     reason = getattr(result, "pq_reason", PQ_NOT_EVALUATED)
     detail = getattr(result, "pq_detail", "")
+    if getattr(result, "ok", None) is False:
+        stage = getattr(result, "stage", "?")
+        if status == PQ_FAILED:
+            return (
+                f"verdict REJECTED (stage {stage}); post-quantum signature FAILED "
+                f"({reason}): {detail}"
+            )
+        return (
+            f"verdict REJECTED (stage {stage}); no post-quantum result is claimed for a "
+            f"rejected verdict ({reason})"
+        )
     if status == PQ_VERIFIED:
         source = getattr(result, "pq_key_source", None)
         return f"post-quantum signatures verified (weakest key source: {source})"
@@ -606,6 +646,12 @@ class PQContext:
             assert resolver is not None
             return resolver(signer, str(alg), kid)
 
+        # A key named only by the record's own `pub` is trusted only for a receipt
+        # (whose Ed25519 signature covers it) and only when the verifier says so.
+        # A co-signature's container is outside its Ed25519 signature, so anyone
+        # relaying the record can attach a sidecar of their own: its `pub` is never
+        # trusted, whatever `pq_trust_inline_pub` says.
+        inline_trusted = inline_vouched and self.trust_inline_pub
         before = self.stage.snapshot() if self.stage is not None else None
         try:
             result = verify_hybrid(
@@ -616,28 +662,43 @@ class PQContext:
                 resolver=resolve if resolver is not None else None,
                 binding_store=self.store,
                 subject=signer if self.store is not None else None,
-                trust_inline_pub=self.trust_inline_pub,
+                trust_inline_pub=inline_trusted,
                 pin_new=self.stage is not None,
             )
         except RecursionError:
             return made(False, PQ_FAILED, "malformed-container", "container is nested too deeply")
         key_source = None if result.key_source is None else str(result.key_source)
-        if not inline_vouched and not self.trust_inline_pub and key_source == PQ_KEY_INLINE:
-            # A co-signature's container is outside its Ed25519 signature, so a key
-            # only its own `pub` names is vouched for by nobody: anyone holding the
-            # record could have put it there. It never decides anything.
+        if key_source == PQ_KEY_INLINE and not inline_trusted:
+            # Never pin an inline-only key the verifier did not choose to trust.
             if self.stage is not None and before is not None:
                 self.stage.restore(before)
             pinned = bool(result.pin_required)
-            return made(
-                not required and not pinned,
-                PQ_NOT_CHECKED,
-                "key-untrusted",
-                "the co-signature's post-quantum key is named only by its own 'pub', "
-                "which its Ed25519 signature does not cover; a resolver or a pin is needed",
-                key_source=key_source,
-                pin_required=pinned,
-            )
+            if not inline_vouched:
+                # A co-signature: vouched for by nobody. It never decides anything,
+                # not even a failure (a relay could otherwise veto a genuine vote).
+                return made(
+                    not required and not pinned,
+                    PQ_NOT_CHECKED,
+                    "key-untrusted",
+                    "the co-signature's post-quantum key is named only by its own 'pub', "
+                    "which its Ed25519 signature does not cover; only a resolver key "
+                    "for this signer or a pin counts",
+                    key_source=key_source,
+                    pin_required=pinned,
+                )
+            if resolver is not None and str(result.pq_status) != PQ_FAILED:
+                # A receipt whose key the resolver does not know for this issuer: an
+                # unknown key is not an inline key.
+                return made(
+                    not required and not pinned,
+                    PQ_NOT_CHECKED,
+                    "key-untrusted",
+                    "the resolver has no post-quantum key for this signer; the record's "
+                    "own 'pub' is not used in its place (pq_trust_inline_pub=True would "
+                    "trust it on first use)",
+                    key_source=key_source,
+                    pin_required=pinned,
+                )
         return made(
             bool(result.accepted),
             str(result.pq_status),
@@ -688,7 +749,25 @@ class PQContext:
         after every check of the whole verification. This is the only place a
         pin is written."""
         fields = pq_fields(self.checks)
-        if not ok or self.stage is None:
+        if not ok:
+            if self.stage is not None:
+                self.stage.discard()
+            if fields["pq_status"] == PQ_VERIFIED:
+                # The records checked before the rejection verified, but a rejected
+                # verdict establishes nothing: never report it as verified.
+                # `pq_checks` keeps the per-record results.
+                fields.update(
+                    pq_status=PQ_NOT_CHECKED,
+                    pq_reason=PQ_VERDICT_REJECTED,
+                    pq_detail=(
+                        "the verdict was rejected; the post-quantum signatures of the "
+                        f"{len(self.checks)} record(s) checked before that verified, "
+                        "which establishes nothing for a rejected verdict"
+                    ),
+                    pq_key_source=None,
+                )
+            return fields, None
+        if self.stage is None:
             return fields, None
         conflict = self.stage.commit()
         if conflict is None:
@@ -715,6 +794,7 @@ __all__ = [
     "PQ_NOT_EVALUATED",
     "PQ_POLICIES",
     "PQ_PROFILE",
+    "PQ_VERDICT_REJECTED",
     "PQ_VERIFIED",
     "PQCheck",
     "PQContext",

@@ -18,6 +18,7 @@ from sm_arp import Identity, chain_link, verify_receipt
 from .exact import Policy, Receipt, decide, preflight, vote
 from .pq import (
     PQ_POLICIES,
+    PQ_VERIFIED,
     ROLE_PROPOSAL,
     PQContext,
     PQKeyResolver,
@@ -114,6 +115,19 @@ def _review(proposal: Receipt, policy: Policy, pq: PQContext) -> str:
     )
 
 
+def _panel_line(checked: OversightResult) -> str:
+    """The status of a panel bundle that is waiting for votes, so is not yet an
+    approval: it says how many records' post-quantum signatures verified, never
+    that the bundle did."""
+    if checked.detail != "insufficient votes":
+        return status_line(checked)
+    done = sum(c.status == PQ_VERIFIED for c in checked.pq_checks)
+    return (
+        "awaiting more votes, not yet an approval; post-quantum signature verified on "
+        f"{done} of {len(checked.pq_checks)} record(s) checked so far"
+    )
+
+
 def load_pq_keys(path: Path) -> PQKeyResolver:
     """A resolver from a JSON file ``{"<signer did:key>": "<multibase ML-DSA public
     key>"}``: each key is trusted only for the signer it is listed under."""
@@ -126,11 +140,33 @@ def load_pq_keys(path: Path) -> PQKeyResolver:
     for did, encoded in table.items():
         if not did_ok(did) or not isinstance(encoded, str):
             raise SystemExit(f"--pq-keys: bad entry for {did[:64]!r}")
-        keys[did] = multikey_decode(encoded)[1]
+        try:
+            keys[did] = multikey_decode(encoded)[1]
+        except Exception as exc:  # any decoding failure is a bad file, not a crash
+            raise SystemExit(f"--pq-keys: bad key for {did}: {exc}") from None
     return issuer_key_resolver(keys)
 
 
+#: Why the terminal refuses to sign under ``pq-required`` (it holds no ML-DSA key).
+PQ_REQUIRED_REFUSAL = (
+    "cannot complete this panel under --pq-policy pq-required: this terminal signs "
+    "its decision and vote with Ed25519 only, and an executor that requires "
+    "post-quantum signatures rejects a bundle containing them. Sign with a tool that "
+    "holds this reviewer's ML-DSA key (sm_oversight.exact.decide / vote with "
+    "pq_signer). Nothing was signed or written."
+)
+
+
 def main() -> None:
+    """Run the owner terminal. A rejected proposal or bundle, a bad input file or
+    an unusable option ends with a message and exit status 1, not a traceback."""
+    try:
+        _main()
+    except (ValueError, KeyError, TypeError) as exc:
+        raise SystemExit(f"sm-oversight owner: {exc}") from None
+
+
+def _main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("proposal", type=Path)
     parser.add_argument("policy", type=Path, help="locally installed policy JSON")
@@ -141,7 +177,13 @@ def main() -> None:
         "--pq-policy",
         choices=PQ_POLICIES,
         default="auto",
-        help="post-quantum signature policy (default: auto)",
+        help=(
+            "post-quantum signature policy for checking the proposal and panel bundle "
+            "(default: auto). This terminal signs with Ed25519 only, so with "
+            "pq-required it checks and then stops without signing: a panel bundle it "
+            "completed could never pass an executor that requires post-quantum "
+            "signatures"
+        ),
     )
     parser.add_argument(
         "--pq-keys",
@@ -175,10 +217,12 @@ def main() -> None:
             at=datetime.now(UTC),
             **pq_options,
         )
-        print("panel bundle: " + status_line(checked), file=sys.stderr)
+        print("panel bundle: " + _panel_line(checked), file=sys.stderr)
         if checked.detail != "insufficient votes":
             parser.error("expected a valid approval awaiting additional votes")
         choices = {"approve"}
+    if args.pq_policy == "pq-required":
+        raise SystemExit(f"sm-oversight owner: {PQ_REQUIRED_REFUSAL}")
     print("Enter a decision: " + ", ".join(sorted(choices)), file=sys.stderr)
     choice = input()
     if choice not in choices:
