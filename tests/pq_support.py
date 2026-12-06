@@ -145,7 +145,7 @@ class Bundle:
             "r1",
         )
         self.request = {"fare": 43200, "currency": "USD", "payee": "carrier:a"}
-        self.now = datetime.now(UTC)
+        start = datetime.now(UTC)
         self.hybrid = hybrid
         self.proposal = propose(
             self.agent, self.policy, self.request, summary="Book", pq_signer=self._pq(self.agent)
@@ -155,12 +155,15 @@ class Bundle:
             self.proposal,
             self.policy,
             decision="approve",
-            expires=(self.now + timedelta(minutes=5)).isoformat(),
+            expires=(start + timedelta(minutes=5)).isoformat(),
             pq_signer=self._pq(self.owner),
         )
         self.votes = [
             vote(key, self.decision, pq_signer=self._pq(key)) for key in (self.owner, self.second)
         ]
+        # Taken after issuing: issued_at is whole seconds, and signing can cross a
+        # second boundary, so a time taken before issuing can precede issued_at.
+        self.now = datetime.now(UTC)
 
     def _pq(self, identity: Identity) -> Any:
         return self.pq[identity.did] if self.hybrid else None

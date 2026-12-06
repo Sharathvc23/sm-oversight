@@ -7,7 +7,7 @@ from __future__ import annotations
 import copy
 import json
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -28,7 +28,7 @@ def b() -> Bundle:
 def check(b: Bundle, **kw: Any) -> Any:
     p, d, votes, policy, req = b.parts()
     p, d, votes = kw.pop("p", p), kw.pop("d", d), kw.pop("votes", votes)
-    return preflight(p, d, votes, policy, req, at=b.now, **kw)
+    return preflight(p, d, votes, policy, req, at=kw.pop("at", b.now), **kw)
 
 
 def store() -> Any:
@@ -166,8 +166,9 @@ def test_key_trusted_for_one_issuer_does_not_verify_another(b: Bundle) -> None:
         pq_signer=a_key,
     )
     votes = [vote(k, forged, pq_signer=b.pq[k.did]) for k in (b.owner, b.second)]
+    at = datetime.now(UTC)  # the forged decision was issued after b.now
     for policy in ("auto", "pq-required"):
-        r = check(b, d=forged, votes=votes, pq_policy=policy, pq_key_resolver=b.resolver)
+        r = check(b, d=forged, votes=votes, at=at, pq_policy=policy, pq_key_resolver=b.resolver)
         assert not r.ok and r.stage == "pq_signature"
         assert r.pq_checks[-1].role == "decision" and r.pq_checks[-1].signer == b.owner.did
     # A resolver that ignored the issuer ("is it one of my keys?") would accept it:
@@ -178,7 +179,8 @@ def test_key_trusted_for_one_issuer_does_not_verify_another(b: Bundle) -> None:
 
         return next((k for k in any_key if "sha256:" + hashlib.sha256(k).hexdigest() == kid), None)
 
-    assert check(b, d=forged, votes=votes, pq_policy="pq-required", pq_key_resolver=careless).ok
+    r = check(b, d=forged, votes=votes, at=at, pq_policy="pq-required", pq_key_resolver=careless)
+    assert r.ok
 
 
 def test_vote_signed_with_another_reviewers_key(b: Bundle) -> None:
