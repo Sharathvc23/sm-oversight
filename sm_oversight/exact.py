@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import base64
 import hashlib
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import jcs
 from cryptography.exceptions import InvalidSignature
@@ -14,13 +15,27 @@ from sm_arp import (
     Identity,
     build_action,
     chain_link,
-    issue_receipt,
     pubkey_from_did,
     verify_receipt,
 )
 
-from .verify import OversightResult
+from .pq import (
+    COSIGNATURE_MEMBER,
+    ROLE_DECISION,
+    ROLE_OUTCOME,
+    ROLE_PROPOSAL,
+    ROLE_VOTE,
+    PQContext,
+    PQKeyResolver,
+    cosignature_container,
+    did_ok,
+    issue,
+)
+from .verify import OversightResult, finish
 from .wire import validate_value
+
+if TYPE_CHECKING:
+    from sm_signing import BindingStore, Signer
 
 Receipt = dict[str, Any]
 VERSION = "sm-oversight/0.2"
@@ -56,12 +71,25 @@ class Policy:
         return _digest({**vars(self), "reviewers": sorted(self.reviewers)})
 
 
-def propose(agent: Identity, policy: Policy, request: Receipt, *, summary: str) -> Receipt:
+def propose(
+    agent: Identity,
+    policy: Policy,
+    request: Receipt,
+    *,
+    summary: str,
+    pq_signer: Signer | Sequence[Signer] | None = None,
+    include_pq_pub: bool = True,
+) -> Receipt:
+    """The agent's signed pending proposal. ``pq_signer`` (an ML-DSA signer from
+    the ``pq`` extra, or several) makes it a hybrid receipt; ``include_pq_pub=False``
+    leaves the ML-DSA public key out (the verifier then needs a resolver)."""
     validate_value(request)
     if agent.did != policy.agent:
         raise ValueError("wrong agent")
-    return issue_receipt(
+    return issue(
         agent,
+        pq_signer,
+        include_pq_pub,
         principal_did=policy.principal,
         action=build_action(
             category="other",
@@ -73,12 +101,22 @@ def propose(agent: Identity, policy: Policy, request: Receipt, *, summary: str) 
 
 
 def decide(
-    reviewer: Identity, proposal: Receipt, policy: Policy, *, decision: str, expires: str
+    reviewer: Identity,
+    proposal: Receipt,
+    policy: Policy,
+    *,
+    decision: str,
+    expires: str,
+    pq_signer: Signer | Sequence[Signer] | None = None,
+    include_pq_pub: bool = True,
 ) -> Receipt:
+    """A reviewer's signed decision on ``proposal``; ``pq_signer`` as in :func:`propose`."""
     if decision not in {"approve", "deny", "escalate", "request_changes"}:
         raise ValueError("unknown decision")
-    return issue_receipt(
+    return issue(
         reviewer,
+        pq_signer,
+        include_pq_pub,
         principal_did=policy.principal,
         action=build_action(
             category="decision_made",
@@ -100,31 +138,84 @@ def _vote_bytes(decision: Receipt, signer: str) -> bytes:
     )
 
 
-def vote(signer: Identity, decision: Receipt) -> dict[str, str]:
-    return {
+def vote(
+    signer: Identity,
+    decision: Receipt,
+    *,
+    pq_signer: Signer | Sequence[Signer] | None = None,
+    include_pq_pub: bool = True,
+) -> dict[str, Any]:
+    """A detached vote ``{"signer", "signature"}`` for ``decision``.
+
+    ``pq_signer`` adds a post-quantum co-signature as the member
+    ``hybrid_signatures``. The Ed25519 vote signature does not cover it (the vote
+    bytes have no extension point), so a verifier takes its key only from its
+    resolver or a pin, never from the vote's own ``pub``. Without ``pq_signer``
+    the vote is byte-for-byte what it always was.
+    """
+    message = _vote_bytes(decision, signer.did)
+    entry: dict[str, Any] = {
         "signer": signer.did,
-        "signature": base64.b64encode(signer.sign(_vote_bytes(decision, signer.did))).decode(
-            "ascii"
-        ),
+        "signature": base64.b64encode(signer.sign(message)).decode("ascii"),
     }
+    if pq_signer is not None:
+        entry[COSIGNATURE_MEMBER] = cosignature_container(
+            ROLE_VOTE, signer.did, message, pq_signer, include_pub=include_pq_pub
+        )
+    return entry
 
 
 def preflight(
     proposal: Receipt,
     decision: Receipt,
-    votes: list[dict[str, str]],
+    votes: list[dict[str, Any]],
     policy: Policy,
     outgoing: Receipt,
     *,
     at: datetime,
+    pq_policy: str = "auto",
+    pq_key_resolver: PQKeyResolver | None = None,
+    pq_binding_store: BindingStore | None = None,
+    pq_trust_inline_pub: bool = False,
+    pq_pin_new: bool = False,
 ) -> OversightResult:
-    """Authenticate a bundle against local policy and final request. Reservation is separate."""
+    """Authenticate a bundle against local policy and final request. Reservation is separate.
+
+    Post-quantum signatures (SPEC.md, "Post-quantum signatures") are checked under
+    ``pq_policy`` (``classical`` / ``auto`` / ``pq-required``) on the proposal, the
+    decision and every vote, with the same resolver, binding store and switches;
+    a rejection is stage ``pq_signature``. ``pq_key_resolver`` is called as
+    ``(signer_did, alg, kid)`` with the identity that signed the record being
+    checked. ``pq_pin_new`` writes a pin only when the whole bundle is accepted.
+    The result reports the post-quantum status separately (``pq_status`` etc.).
+    """
+    pq = PQContext.of(pq_policy, pq_key_resolver, pq_binding_store, pq_trust_inline_pub, pq_pin_new)
+    return finish(pq, check_bundle(proposal, decision, votes, policy, outgoing, at=at, pq=pq))
+
+
+def check_bundle(
+    proposal: Receipt,
+    decision: Receipt,
+    votes: list[dict[str, Any]],
+    policy: Policy,
+    outgoing: Receipt,
+    *,
+    at: datetime,
+    pq: PQContext,
+) -> OversightResult:
+    """:func:`preflight` without writing pins: for a caller (``Executor.reserve``,
+    ``inspect_outcome``) that still has checks to make with the same ``pq``."""
     try:
         validate_value(outgoing)
-        for item in (proposal, decision):
+        for role, item in ((ROLE_PROPOSAL, proposal), (ROLE_DECISION, decision)):
+            if not did_ok(item["issuer_did"]):
+                return OversightResult(False, "receipt", "invalid receipt or principal")
             result = verify_receipt(item)
             if not result.ok or item["principal_did"] != policy.principal:
                 return OversightResult(False, "receipt", "invalid receipt or principal")
+            checked = pq.receipt(role, item)
+            if not checked.accepted:
+                return OversightResult(False, "pq_signature", f"{role}: {checked.detail}")
         proposed = proposal["action"]
         reviewed = decision["action"]
         intent = proposed["machine_payload"]
@@ -166,9 +257,14 @@ def preflight(
             signer = entry["signer"]
             if signer not in policy.reviewers or signer in signers:
                 return OversightResult(False, "quorum", "ineligible or repeated reviewer")
+            message = _vote_bytes(decision, signer)
             pubkey_from_did(signer).verify(
-                base64.b64decode(entry["signature"], validate=True), _vote_bytes(decision, signer)
+                base64.b64decode(entry["signature"], validate=True), message
             )
+            checked = pq.cosignature(ROLE_VOTE, entry, signer, message)
+            pq.record(checked)
+            if not checked.accepted:
+                return OversightResult(False, "pq_signature", f"vote by {signer}: {checked.detail}")
             signers.add(signer)
         if len(signers) < policy.threshold:
             return OversightResult(False, "quorum", "insufficient votes")
@@ -194,12 +290,17 @@ def record_outcome(
     *,
     state: str,
     provider_ref: str,
+    pq_signer: Signer | Sequence[Signer] | None = None,
+    include_pq_pub: bool = True,
 ) -> Receipt:
-    """Sign the executor's observation. Provider evidence can be retained separately."""
+    """Sign the executor's observation. Provider evidence can be retained separately.
+    ``pq_signer`` as in :func:`propose`."""
     if executor.did != policy.executor or state not in {"succeeded", "failed", "unknown"}:
         raise ValueError("invalid executor or state")
-    return issue_receipt(
+    return issue(
         executor,
+        pq_signer,
+        include_pq_pub,
         principal_did=policy.principal,
         action=build_action(
             category="attestation_issued",
@@ -220,20 +321,49 @@ def inspect_outcome(
     outcome: Receipt,
     proposal: Receipt,
     decision: Receipt,
-    votes: list[dict[str, str]],
+    votes: list[dict[str, Any]],
     policy: Policy,
     outgoing: Receipt,
     *,
     reserved_at: datetime,
+    pq_policy: str = "auto",
+    pq_key_resolver: PQKeyResolver | None = None,
+    pq_binding_store: BindingStore | None = None,
+    pq_trust_inline_pub: bool = False,
+    pq_pin_new: bool = False,
 ) -> OversightResult:
-    """reserved_at must come from the executor's trusted reservation history."""
-    checked = preflight(proposal, decision, votes, policy, outgoing, at=reserved_at)
+    """reserved_at must come from the executor's trusted reservation history.
+
+    The ``pq_*`` arguments are applied, unchanged, to the bundle (as in
+    :func:`preflight`) and to the outcome receipt."""
+    pq = PQContext.of(pq_policy, pq_key_resolver, pq_binding_store, pq_trust_inline_pub, pq_pin_new)
+    return finish(
+        pq,
+        _inspect_outcome(
+            outcome, proposal, decision, votes, policy, outgoing, reserved_at=reserved_at, pq=pq
+        ),
+    )
+
+
+def _inspect_outcome(
+    outcome: Receipt,
+    proposal: Receipt,
+    decision: Receipt,
+    votes: list[dict[str, Any]],
+    policy: Policy,
+    outgoing: Receipt,
+    *,
+    reserved_at: datetime,
+    pq: PQContext,
+) -> OversightResult:
+    checked = check_bundle(proposal, decision, votes, policy, outgoing, at=reserved_at, pq=pq)
     if not checked.ok:
         return checked
     try:
         evidence = outcome["action"]["machine_payload"]
         if (
-            verify_receipt(outcome).ok
+            did_ok(outcome["issuer_did"])
+            and verify_receipt(outcome).ok
             and outcome["issuer_did"] == policy.executor
             and outcome["principal_did"] == policy.principal
             and outcome["action"]["category"] == "attestation_issued"
@@ -245,6 +375,9 @@ def inspect_outcome(
             and evidence["request_digest"] == _digest(outgoing)
             and evidence["state"] in {"succeeded", "failed", "unknown"}
         ):
+            attested = pq.receipt(ROLE_OUTCOME, outcome)
+            if not attested.accepted:
+                return OversightResult(False, "pq_signature", f"outcome: {attested.detail}")
             return OversightResult(True, evidence["state"], "executor attestation verified")
     except (KeyError, TypeError, AttributeError, ValueError, RecursionError, OverflowError):
         pass

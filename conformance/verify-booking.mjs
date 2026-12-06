@@ -52,3 +52,13 @@ check(b,b.policy,b.request,b.at);
 assert.throws(()=>check(b,b.policy,{...b.request,fare_minor:44700},b.at));
 assert.throws(()=>check({...b,votes:[{...b.votes[0],signature:b.decision.signature}]},b.policy,b.request,b.at));
 console.log('Booking fixture verified. Fare substitution and copied vote rejected.');
+
+// The hybrid vector carries post-quantum signatures this verifier knows nothing about:
+// an extensions member inside each receipt, a hybrid_signatures member on each vote.
+// A classical verifier still accepts it, and still sees the receipt container as signed.
+const h = JSON.parse(readFileSync(new URL('./pq/booking-hybrid.json', import.meta.url)));
+check(h,h.policy,h.request,h.at);
+const stripped = structuredClone(h);
+delete stripped.proposal.extensions;
+assert.throws(()=>check(stripped,h.policy,h.request,h.at));
+console.log('Hybrid booking vector verified classically. Stripped receipt container rejected.');

@@ -15,27 +15,46 @@ Permission for a privileged write comes from the exact-action path (``exact`` +
 
 Composes ``sm-arp`` >= 0.4 (receipts, one detached-witness canonicalization rule,
 authority chain).
+
+Every signed record can also carry an optional post-quantum (ML-DSA, FIPS 204)
+signature next to its Ed25519 signature: pass ``pq_signer`` when issuing and
+``pq_policy`` when verifying (``sm_oversight.pq``; the ``pq`` extra). Without
+``pq_signer`` every record is byte-for-byte what it was before.
 """
 
 from __future__ import annotations
 
 from .context import APPROVED, DENIED, ESCALATED, OVERSIGHT_KEY
 from .gesture import build_oversight_approval, build_oversight_decision
+from .pq import (
+    PQ_EXTENSION_KEY,
+    PQ_POLICIES,
+    PQCheck,
+    PQKeyResolver,
+    PQUnavailableError,
+    pq_available,
+)
 from .quorum import QuorumResult, add_witness, verify_quorum
 from .verify import OversightResult, verify_oversight
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
     "APPROVED",
     "DENIED",
     "ESCALATED",
     "OVERSIGHT_KEY",
+    "PQ_EXTENSION_KEY",
+    "PQ_POLICIES",
     "OversightResult",
+    "PQCheck",
+    "PQKeyResolver",
+    "PQUnavailableError",
     "QuorumResult",
     "add_witness",
     "build_oversight_approval",
     "build_oversight_decision",
+    "pq_available",
     "verify_oversight",
     "verify_quorum",
 ]

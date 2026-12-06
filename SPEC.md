@@ -6,6 +6,85 @@ A vote is standard base64 Ed25519 over the ASCII purpose sm-oversight/0.2/vote, 
 
 The SQLite reference executor serializes withdrawal and reservation, using the signed proposal digest as its unique key. Approval by another panel member for the same proposal cannot spend it again. Preflight is stateless. A successful reservation supplies the provider idempotency key. A signed executor outcome binds the request digest and both receipt links. Historical verification requires an independently trusted reservation time and policy snapshot.
 
+## Post-quantum signatures (optional, since 0.4)
+
+Every signed record keeps its Ed25519 signature. A record MAY also carry one or more ML-DSA signatures (FIPS 204; `ml-dsa-44`, `ml-dsa-65`, `ml-dsa-87`; `ml-dsa-65` recommended) in a container that follows the hybrid profile `sm-signing/hybrid/v1`:
+
+```json
+{"v": 1, "signatures": [{"alg": "ml-dsa-65", "kid": "sha256:<64 hex>", "sig": "<base64>", "pub": "<multibase>"}]}
+```
+
+`kid` is `sha256:` and the lowercase hex SHA-256 of the raw ML-DSA public key. `sig` is padded standard base64 of the raw signature. `pub` is OPTIONAL: multibase base58btc of the multicodec (`0x1210`, `0x1211`, `0x1212`) followed by the raw key. Identities stay Ed25519 `did:key` values; the ML-DSA key is never an identity. Issuers pass `pq_signer` (one ML-DSA signer or several) and `include_pq_pub`; without `pq_signer` every record is byte-for-byte what 0.3 produced. The implementation of the profile is the optional `pq` extra (`sm-signing[pq]>=0.3.1` from PyPI).
+
+### Carriers
+
+| Record | Carrier | Ed25519 covers the container |
+| --- | --- | --- |
+| proposal, decision, executor outcome, approve / deny / escalate gesture, executed action (ARP receipts) | `extensions["stellarminds.ai.hybrid_signatures"]` | yes |
+| vote (exact path), witness entry (legacy quorum) | member `hybrid_signatures` of the vote or witness object | no |
+
+**Receipts** carry the container at their sanctioned extension point, inside the issuer-signed body. Signing is nested. (1) The container is put in place with entries holding `alg`, `kid` and `pub` but no `sig`. (2) Each ML-DSA key signs `"sm-signing/hybrid/v1" || 0x00 || C`, where `C = sm_arp.canonical_bytes(receipt, include_signature=False)` computed with every entry's `sig` absent. (3) The `sig` values are filled in. (4) The Ed25519 `signature` is computed as for any receipt, over a body that now includes the full container. Removing or altering the container breaks the Ed25519 signature, and a verifier that does not know the container sees a valid receipt with one more extension. Witnesses sign the issuer-signed bytes (§4), which therefore include the gesture's container.
+
+**Votes and witness entries** have no extension point: their Ed25519 signature is over fixed bytes (the vote bytes defined above; the witness bytes of §4), and changing those bytes would make every 0.3 verifier reject the vote. The container therefore travels next to the Ed25519 signature as the member `hybrid_signatures`, and each ML-DSA key signs `"sm-signing/hybrid/v1" || 0x00 || C`, where
+
+```
+C = "sm-oversight/hybrid-cosignature/v1" || 0x00 || JCS({
+      "hybrid_signatures": <container without any sig>,
+      "message_digest": "sha256:" || hex(SHA-256(M)),
+      "role": "vote" | "witness",
+      "signer": <the vote's signer / the witness_did>})
+```
+
+and `M` is exactly what the Ed25519 co-signature signs. Role and signer are named, so a post-quantum co-signature cannot move between a vote and a witness or between reviewers. The consequence of this carrier, stated plainly: the Ed25519 signature does not cover the container, so anyone holding the record can remove it (leaving a valid classical vote) or replace it. Under `auto` a removed container gives `not-checked` / `no-container`; under `pq-required`, or for a pinned signer, the vote is rejected (or, for a witness, not counted). For the same reason a co-signature's own `pub` is never used to decide anything and is never pinned, whatever `pq_trust_inline_pub` says: its key must come from the resolver (a key the resolver holds for that signer) or an existing pin, and a key named only by `pub` gives `not-checked` / `key-untrusted`. `pq_trust_inline_pub` applies to receipts only.
+
+**Why a sidecar, not the nested container of the hybrid profile.** The profile places the container inside the signed body. For votes and witness entries this version deliberately does not, for three reasons. Verifiers of 0.3 check a vote over fixed bytes and would reject a vote whose bytes nested a container, and a witness's bytes are fixed by ARP. Under `pq-required` with keys the verifier trusts, a sidecar protects as well as nesting against an attacker who can forge Ed25519: `C` names the role, the signer and the digest of the exact Ed25519 message, which binds the decision's full signed body, so that attacker cannot produce a counted vote without the reviewer's ML-DSA key. What the sidecar gives up is protection against ordinary holders of the record: anyone can strip it, which only downgrades the reported status (from `verified` to `not-checked` under `auto`; `pq-required` or a pin rejects), or replace it, which only causes a rejection, no worse than deleting the vote. A versioned v2 vote format could nest the container later; verifiers would have to accept it before issuers emit it.
+
+### Verification
+
+Verifiers take `pq_policy` (default `auto`), `pq_key_resolver`, `pq_binding_store`, `pq_trust_inline_pub` (default false) and `pq_pin_new` (default false). The Ed25519 signature of a record is always checked first and must verify under every policy; the post-quantum check runs only after it.
+
+- `classical` ignores every container, resolver and store.
+- `auto` checks a container that can be checked (the extra is installed and a key is available). A wrong signature, a `kid` that does not match the key, a `pub` that differs from the resolver's key, a malformed container or an unknown `alg` rejects. A container that cannot be checked leaves the record accepted on Ed25519 with `not-checked` and the reason.
+- `pq-required` requires a container in every record, no failing entry, and at least one entry verified under a key the verifier trusts (resolver or pin; a receipt's own `pub` only with `pq_trust_inline_pub`). A missing container, a missing key and a missing extra all reject.
+
+**Keys are trusted per signer.** The resolver is called as `resolver(signer_did, alg, kid)`, where `signer_did` is the Ed25519 identity that signed the record being checked: the receipt's `issuer_did`, the vote's `signer`, the witness's `witness_did`. It MUST answer only with a key it holds for that signer; a key trusted for one reviewer never verifies a record of another. The resolver is asked for every entry and its key wins over `pub`. `issuer_key_resolver({did: key})` builds the simplest correct resolver. Each reviewer MUST have an ML-DSA key of their own: quorum counts distinct Ed25519 identities, so one ML-DSA key configured for two reviewers lets whoever holds it act as both once Ed25519 can be forged.
+
+**Unknown keys.** When a resolver is given and has no key for the signer of a receipt, the receipt's own `pub` is not used in its place: `auto` reports `not-checked` / `key-untrusted`, `pq-required` rejects, unless `pq_trust_inline_pub=True`.
+
+**Pins.** A binding store is read under the same signer identity, never written unless `pq_pin_new=True`. A signer with a pin needs a verified signature from the pinned key under `auto` as well. With `pq_pin_new`, only a key from the resolver or an existing pin is pinned; a receipt key named only by its own `pub` is pinned only with `pq_trust_inline_pub=True` (trust on first use, the verifier's explicit choice), and a co-signature key named only by `pub` is never pinned. Pins are staged and written only after every check of the whole verification has accepted, all or none: every staged signer is checked against the store before the first write, and commits within one process are serialised. `Executor.reserve` writes them after the reservation row, inside its transaction: a pin conflict rolls the row back, and a failed row write leaves no pin. A rejected verification never leaves a pin. One case is outside this package's control: the binding store protocol cannot remove a pin, so if other code pins one of the same signers to a different key between the check and the write, the verdict is rejected and the pins already written for the other signers stay (each is a key that verified for its own signer).
+
+**Every path gets the policy.** One set of arguments is applied, unchanged, to every record a verdict rests on:
+
+| Entry point | Records checked, in order |
+| --- | --- |
+| `exact.preflight` | proposal, decision, each vote |
+| `exact.inspect_outcome` | as `preflight`, then the outcome |
+| `executor.Executor(...)` / `reserve` | as `preflight` (arguments given to the constructor) |
+| `owner.review` / `review_report`, `python -m sm_oversight.owner --pq-policy --pq-keys` | proposal (and the panel bundle with `--cosign`) |
+| `verify_quorum` | gesture, each counted witness |
+| `verify.inspect_legacy` | gesture (which is also the grant of the authority stage), executed action, each counted witness |
+
+A rejection is stage `pq_signature`. On the legacy path it follows stage `receipt` (gesture) and stage `signature` (executed action); a witness whose entry the policy rejects is not counted, like one whose Ed25519 signature fails. Every verify function returns a rejection (stage `evidence` for a malformed record) and never raises for hostile input; it raises only for argument errors (an unknown policy, a non-bool switch, `pq_pin_new` without a store, a switch with `classical`). A `did:key` longer than 64 characters is refused before it is decoded.
+
+**Result.** `OversightResult` and `QuorumResult` report, separately from `ok`: `pq_present` (some record carries a container), `pq_status` (`verified` only when every record's post-quantum signature verified; `failed`; or `not-checked`), `pq_reason`, `pq_detail`, `pq_key_source` (`resolver` / `pinned` / `inline`; for `verified` the weakest) and `pq_checks` (one `PQCheck` per record). `QuorumResult.pq_rejected_witnesses` counts witnesses the policy excluded. A rejected verdict is never reported `verified`: when every record checked before the rejection verified, `pq_status` is `not-checked` with `pq_reason` `verdict-rejected` (the per-record results stay in `pq_checks`), and `status_line` begins "verdict REJECTED". `not-checked` is never reported as verified; `sm_oversight.pq.status_line` prints "post-quantum signature present, NOT checked" and the reason for it.
+
+**Without the extra** the package imports and behaves as before. A record with a container is accepted on Ed25519 under `auto` (`not-checked` / `backend-unavailable`), rejected under `pq-required`, and rejected for a pinned signer. Issuing with `pq_signer` raises `PQUnavailableError`.
+
+### Older verifiers
+
+Measured against sm-oversight 0.3.0 (a frozen copy of its verification code runs in the test suite) and the independent Node verifier (`conformance/verify-booking.mjs`): 0.3.0 accepts both vectors in `conformance/pq/` unchanged and the Node verifier accepts the booking vector, because neither looks at the extra receipt extension or the extra vote and witness member. They reject a receipt whose container was removed (its Ed25519 signature fails). They accept a vote or witness whose `hybrid_signatures` was removed; only a verifier with `pq-required` or a pin notices.
+
+### Limitations
+
+- Once Ed25519 can be forged, the binding between a reviewer's `did:key` and an ML-DSA key is only as good as the record of it made before that point. Configure trusted keys in the resolver, or pin them (`pq_binding_store`), early; `pq-required` without either rejects every record.
+- A receipt's `pub` is covered by Ed25519, so under `auto` it is an Ed25519-vouched key (`inline`); against an attacker who can forge Ed25519 only `resolver` or `pinned` means anything.
+- Co-signature containers are not covered by Ed25519 (above).
+- SHA-256 (policy digest, `chain_link`, `kid`, the co-signature message digest) is unchanged and out of scope.
+- The owner terminal checks post-quantum signatures but does not create them. With `--pq-policy pq-required` it checks the proposal and panel bundle and then stops without signing, saying why: an Ed25519-only decision or vote could never pass an executor that requires post-quantum signatures.
+- sm-arp is capped below 0.5: sm-arp 0.5 runs its own post-quantum check inside the verifiers this package calls, so the caller's `pq_policy` would not be the only one applied.
+
+Vectors: `conformance/pq/booking-hybrid.json` (exact path, every record hybrid, one vote and the decision without `pub`) and `conformance/pq/legacy-hybrid.json` (hybrid gesture and action, two hybrid witnesses and one Ed25519-only witness). Each lists the trusted keys as `pq_keys` (`{signer did: multibase key}`). `conformance/pq/generate.py` regenerates them.
+
 ## Legacy 0.1 wire reference
 
 The following historical specification documents the old format. Its acceptance stages apply only to archived records and are implemented by `sm_oversight.verify.inspect_legacy`. The 0.1 entry point `verify_oversight` is deprecated and denies new execution unconditionally (§5). Since 0.3 the witness entry key is `witness_did` (ARP §5) and the bytes a witness signs are the issuer-signed bytes as computed by `sm_arp.canonical_bytes(gesture, include_signature=False)` — one rule shared with the issuer signature, the chain link and VRP corroboration (sm-arp ≥ 0.4), so appending a witness never invalidates the issuer signature.
@@ -92,7 +171,9 @@ then that `sm_arp.verify_receipt(gesture)` (strict) accepts the gesture — a ge
 whose own issuer signature does not verify is rejected at stage `receipt` however
 many witnesses it carries. It MUST then count only DISTINCT witness DIDs that are
 in `trusted` and whose signature verifies over the bytes above, and pass iff the
-count ≥ `m`.
+count ≥ `m`. Since 0.4 a witness entry MAY carry a post-quantum co-signature
+(member `hybrid_signatures`), and a witness whose entry the post-quantum policy
+rejects is not counted (see "Post-quantum signatures").
 
 ## 5. The gate — historical inspection only
 Category-level approval is not permission to execute. The permission-granting path
@@ -118,6 +199,10 @@ with the named stage):
    MUST pass (grant signature authenticated, scope covers the action category, not
    expired, grantee = the agent, principal matches).
 
+Since 0.4 a stage **pq_signature** follows stage 1 (the gesture's post-quantum
+signature) and stage 3 (the executed action's), and stage 6 applies the same
+post-quantum policy to each witness. See "Post-quantum signatures" above.
+
 `verify_oversight(action, approval, required_m, trusted_reviewers)` is the
 deprecated 0.1 entry point. It implements no algorithm: it MUST emit a
 `DeprecationWarning` and return `ok=False, stage="legacy_denied"` unconditionally,
@@ -135,4 +220,5 @@ spec.
 
 ## 8. References
 - ARP (sm-arp) — receipts + authority chain. RFC 8785 — JCS.
+- FIPS 204 — ML-DSA. Hybrid profile `sm-signing/hybrid/v1` (the `sm-signing` package on PyPI).
 - EU AI Act, Article 14 (human oversight).

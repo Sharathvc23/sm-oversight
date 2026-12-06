@@ -10,12 +10,17 @@ carry an oversight envelope under ``action.machine_payload.oversight``.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from sm_arp import Identity, build_action, issue_receipt
+from sm_arp import Identity, build_action
 
 from .context import APPROVED, DENIED, ESCALATED, OVERSIGHT_KEY
+from .pq import issue
+
+if TYPE_CHECKING:
+    from sm_signing import Signer
 
 
 def _require_rfc3339(grant_expires_at: str) -> None:
@@ -42,6 +47,8 @@ def build_oversight_approval(
     grant_expires_at: str,
     reviewers: list[str] | None = None,
     human_summary: str = "",
+    pq_signer: Signer | Sequence[Signer] | None = None,
+    include_pq_pub: bool = True,
 ) -> dict[str, Any]:
     """An ``authority_granted`` receipt approving one proposed action.
 
@@ -56,6 +63,12 @@ def build_oversight_approval(
     was asked to review, and nothing checks it. Quorum is over
     ``evidence.witness_signatures`` only — every counted reviewer must
     ``add_witness`` (the issuer included). Nobody listed here has signed anything.
+
+    ``pq_signer`` (an ML-DSA signer from the ``pq`` extra, or several) makes the
+    gesture a hybrid receipt: the post-quantum container goes under
+    ``extensions["stellarminds.ai.hybrid_signatures"]`` and the Ed25519 signature
+    covers it. ``include_pq_pub=False`` omits the ML-DSA public key. Without
+    ``pq_signer`` the receipt is byte-for-byte what it always was.
     """
     _require_rfc3339(grant_expires_at)
     machine_payload: dict[str, Any] = {
@@ -73,7 +86,9 @@ def build_oversight_approval(
         human_summary=human_summary or f"Approved {action_category} for {agent_did[:24]}…",
         machine_payload=machine_payload,
     )
-    receipt: dict[str, Any] = issue_receipt(reviewer, principal_did=principal_did, action=action)
+    receipt: dict[str, Any] = issue(
+        reviewer, pq_signer, include_pq_pub, principal_did=principal_did, action=action
+    )
     return receipt
 
 
@@ -85,11 +100,14 @@ def build_oversight_decision(
     reviews_receipt_id: str,
     reviewers: list[str] | None = None,
     human_summary: str = "",
+    pq_signer: Signer | Sequence[Signer] | None = None,
+    include_pq_pub: bool = True,
 ) -> dict[str, Any]:
     """A ``decision_made`` receipt recording a deny or escalate gesture.
 
     ``reviewers`` is informational, issuer-asserted metadata, exactly as in
     ``build_oversight_approval``: quorum counts ``evidence.witness_signatures``.
+    ``pq_signer`` / ``include_pq_pub`` as in ``build_oversight_approval``.
     """
     if decision not in (DENIED, ESCALATED):
         raise ValueError(
@@ -107,7 +125,9 @@ def build_oversight_decision(
         human_summary=human_summary or f"Oversight {decision} of {reviews_receipt_id[:8]}…",
         machine_payload=machine_payload,
     )
-    receipt: dict[str, Any] = issue_receipt(reviewer, principal_did=principal_did, action=action)
+    receipt: dict[str, Any] = issue(
+        reviewer, pq_signer, include_pq_pub, principal_did=principal_did, action=action
+    )
     return receipt
 
 

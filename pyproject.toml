@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sm-oversight"
-version = "0.3.0"
+version = "0.4.0"
 description = "Human oversight protocol — signed approve/deny/escalate gestures with M-of-N quorum, as an auditable ARP receipt chain"
 readme = "README.md"
 license = "MIT"
@@ -28,7 +28,10 @@ dependencies = [
     # witness never invalidates the issuer signature), detach_witnesses is public,
     # vrp reads both witness_did and signer_did, verify_authority_chain
     # authenticates the grant. quorum.py relies on every one of those.
-    "sm-arp>=0.4.0",
+    # < 0.5: sm-arp 0.5 runs a post-quantum check of its own inside the verifiers
+    # this package calls, so a caller's pq_policy would not be the only one
+    # applied. Lifted in a later release that passes the caller's settings through.
+    "sm-arp>=0.4.0,<0.5",
 ]
 
 [project.urls]
@@ -38,6 +41,16 @@ Whitepaper = "https://github.com/Sharathvc23/sm-oversight/blob/main/WHITEPAPER.m
 Changelog = "https://github.com/Sharathvc23/sm-oversight/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
+# Optional post-quantum signatures (SPEC.md, "Post-quantum signatures"): ML-DSA
+# (FIPS 204) next to Ed25519 on receipts, votes and witnesses, following the
+# hybrid profile sm-signing/hybrid/v1. Without this extra the package imports and
+# behaves exactly as before; a record that carries a post-quantum container is
+# accepted on its Ed25519 signature under `auto` and reported "not checked", and
+# rejected under `pq-required`. 0.3.1 is the floor: it is the first release in
+# which `pq-required` counts only a key the verifier trusts.
+pq = [
+    "sm-signing[pq]>=0.3.1",
+]
 dev = [
     "pytest>=7.0",
     "ruff>=0.4",
