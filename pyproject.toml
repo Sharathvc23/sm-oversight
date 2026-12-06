@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sm-oversight"
-version = "0.3.0"
+version = "0.4.0"
 description = "Human oversight protocol — signed approve/deny/escalate gestures with M-of-N quorum, as an auditable ARP receipt chain"
 readme = "README.md"
 license = "MIT"
@@ -38,6 +38,16 @@ Whitepaper = "https://github.com/Sharathvc23/sm-oversight/blob/main/WHITEPAPER.m
 Changelog = "https://github.com/Sharathvc23/sm-oversight/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
+# Optional post-quantum signatures (SPEC.md, "Post-quantum signatures"): ML-DSA
+# (FIPS 204) next to Ed25519 on receipts, votes and witnesses, following the
+# hybrid profile sm-signing/hybrid/v1. Without this extra the package imports and
+# behaves exactly as before; a record that carries a post-quantum container is
+# accepted on its Ed25519 signature under `auto` and reported "not checked", and
+# rejected under `pq-required`. 0.3.1 is the floor: it is the first release in
+# which `pq-required` counts only a key the verifier trusts.
+pq = [
+    "sm-signing[pq]>=0.3.1",
+]
 dev = [
     "pytest>=7.0",
     "ruff>=0.4",

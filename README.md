@@ -1,4 +1,4 @@
-# sm-oversight 0.3
+# sm-oversight 0.4
 
 Verify an owner's or review panel's approval for an exact agent request before the executor makes an external change. The executor supplies its own policy, clock and outgoing arguments. The example books a simulated flight with separate owner, agent and airline keys.
 
@@ -14,9 +14,40 @@ Requires `sm-arp>=0.4.0`. Install from a pinned Git commit or run `pip install -
 
 NANDA Connect can provision an agent listing. Private assistants can use oversight directly. A deployment requiring standing delegation must validate that separately at the final adapter. Request arguments, reviewer activity and provider confirmations belong in access-controlled storage.
 
+## Post-quantum signatures (optional)
+
+Approvals and votes are long-lived evidence. Every record can carry an ML-DSA (FIPS 204) signature next to its Ed25519 signature, so the evidence survives a future break of Ed25519. Install the extra with `pip install -e '.[pq]'` (it adds `sm-signing[pq]>=0.3.1` from PyPI). Nothing changes unless you ask for it: without `pq_signer` every record is byte-for-byte what 0.3 produced, and without the extra the package behaves exactly as before.
+
+```python
+from sm_signing import SigAlg, generate_secret, load_signer
+from sm_oversight.pq import issuer_key_resolver
+
+owner_pq = load_signer(SigAlg.ML_DSA_65, generate_secret(SigAlg.ML_DSA_65))
+decision = decide(owner, proposal, policy, decision="approve", expires=expiry, pq_signer=owner_pq)
+votes = [vote(owner, decision, pq_signer=owner_pq)]
+
+# Trust each reviewer's ML-DSA key for that reviewer only.
+resolver = issuer_key_resolver({owner.did: owner_pq.public_key_bytes(), agent.did: agent_pq.public_key_bytes()})
+result = preflight(proposal, decision, votes, policy, request, at=now,
+                   pq_policy="pq-required", pq_key_resolver=resolver)
+print(result.ok, result.pq_status, result.pq_reason, result.pq_key_source)
+```
+
+- Issuing: `propose`, `decide`, `record_outcome`, `vote`, `build_oversight_approval`, `build_oversight_decision` and `add_witness` take `pq_signer` and `include_pq_pub` (default true; false leaves the 1,952-byte key out, and the verifier then needs a resolver).
+- Verifying: `preflight`, `inspect_outcome`, `Executor(...)`, `owner.review`, `verify_quorum` and `inspect_legacy` take `pq_policy` (`classical`, `auto` (default), `pq-required`), `pq_key_resolver(signer_did, alg, kid)`, `pq_binding_store`, `pq_trust_inline_pub` and `pq_pin_new`. The same settings apply to every record the verdict rests on. The owner terminal takes `--pq-policy` and `--pq-keys keys.json` (`{"<did:key>": "<multibase ML-DSA key>"}`) and prints the post-quantum status.
+- Results report the post-quantum outcome separately from `ok`: `pq_present`, `pq_status` (`verified` / `failed` / `not-checked`), `pq_reason`, `pq_key_source`, `pq_checks`. `ok=True` with `not-checked` means the verdict rests on Ed25519 only.
+- Receipts carry the container in `extensions`, covered by the Ed25519 signature. Votes and witness entries carry it as a `hybrid_signatures` member that the Ed25519 signature does not cover; their post-quantum key must come from your resolver or a pin, and only `pq-required` (or a pin) notices if it was removed.
+- `pq-required` needs keys you trust: a resolver or pinned keys. Configure or pin them early; once Ed25519 can be forged, a key binding is only as good as the record of it made before then.
+
+Verifiers from 0.3 accept hybrid records unchanged. Details, wire layout and limits: [SPEC.md](SPEC.md), "Post-quantum signatures". Vectors: `conformance/pq/`.
+
 ## Migration
 
 0.1 stored mutable witnesses inside the signed receipt and accepted category-level authority. Its issuer signature could be reused as a vote, the gate skipped execution-signature authentication, zero was accepted as a threshold, and repeated use was possible. Version 0.2's legacy `verify_oversight` entry point denies execution. Existing downstream callers must migrate to exact approvals and reservation before enabling privileged writes. `sm_oversight.verify.inspect_legacy` inspects old records for historical category evidence. Never use its result as permission. Obtain fresh signatures for outstanding jobs. See [SPEC.md](SPEC.md) and the [release scope](docs/oversight-v02-release-scope.md).
+
+### 0.4
+
+- Optional post-quantum signatures (above). Additive: default output, defaults and the existing API are unchanged. New result fields are excluded from `==`. Verification stage `pq_signature` is new, and a malformed gesture or approval passed to `verify_quorum` / `inspect_legacy` now returns stage `evidence` instead of raising.
 
 ### 0.3 (audit 2026-11)
 

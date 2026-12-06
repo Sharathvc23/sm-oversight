@@ -16,7 +16,26 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - run: pip install -e ".[dev]"
+      # `pq` is the optional post-quantum signatures extra (sm-signing[pq]). It is
+      # installed here so the post-quantum tests run; SM_OVERSIGHT_REQUIRE_PQ=1 makes
+      # them fail, not skip, if it is missing or ML-DSA is unusable.
+      - run: pip install -e ".[dev,pq]"
       - run: ruff check sm_oversight tests
       - run: mypy sm_oversight
       - run: coverage run -m pytest && coverage report
+        env:
+          SM_OVERSIGHT_REQUIRE_PQ: "1"
+
+  without-pq:
+    # The package must import and behave exactly as before without the extra:
+    # post-quantum tests that need ML-DSA skip here, the rest (absent-backend
+    # behaviour, byte-identical default output, the frozen 0.3.0 verifier) run.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"
+      - run: python -c "import importlib.util, sys; sys.exit(importlib.util.find_spec('sm_signing') is not None)"
+      - run: pytest -q

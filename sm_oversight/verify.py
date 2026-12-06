@@ -13,26 +13,80 @@ failing open.
 from __future__ import annotations
 
 import warnings
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, replace
+from dataclasses import field as dc_field
+from typing import TYPE_CHECKING, Any
 
 from sm_arp import verify_authority_chain, verify_receipt, verify_signature
 
 from .context import APPROVED, OVERSIGHT_KEY
-from .quorum import verify_quorum
+from .pq import (
+    PQ_FAILED,
+    PQ_NOT_CHECKED,
+    PQ_NOT_EVALUATED,
+    PQ_VERIFIED,
+    ROLE_ACTION,
+    ROLE_GESTURE,
+    PQCheck,
+    PQContext,
+    PQKeyResolver,
+)
+from .quorum import HOSTILE_INPUT_ERRORS, bounded_issuer, check_quorum
+
+if TYPE_CHECKING:
+    from sm_signing import BindingStore
 
 
 @dataclass
 class OversightResult:
     ok: bool
-    # receipt | issuer | signature | not_approved | reviews_mismatch | quorum | authority
-    # | legacy | legacy_denied | accepted — plus the stages ``exact`` returns.
+    # receipt | issuer | signature | pq_signature | not_approved | reviews_mismatch | quorum
+    # | authority | evidence | legacy | legacy_denied | accepted — plus the stages ``exact``
+    # returns.
     stage: str
     detail: str
+    #: The post-quantum report (SPEC.md, "Post-quantum signatures"), over every
+    #: signed record the verdict rests on. These fields never change ``ok`` on
+    #: their own and are excluded from ``==``: ``ok=True`` with
+    #: ``pq_status="not-checked"`` means the verdict rests on Ed25519 only.
+    #: ``pq_present``: any of those records carries a post-quantum container.
+    pq_present: bool = dc_field(default=False, compare=False)
+    #: ``verified`` (every record's post-quantum signature verified) / ``failed`` /
+    #: ``not-checked``.
+    pq_status: str = dc_field(default=PQ_NOT_CHECKED, compare=False)
+    #: Why, for the record that decided ``pq_status``; ``not-evaluated`` when the
+    #: verification stopped before any post-quantum check.
+    pq_reason: str = dc_field(default=PQ_NOT_EVALUATED, compare=False)
+    pq_detail: str = dc_field(default="", compare=False)
+    #: ``resolver`` / ``pinned`` / ``inline`` / ``None`` (for ``verified``, the
+    #: weakest source among the records).
+    pq_key_source: str | None = dc_field(default=None, compare=False)
+    #: One report per signed record, in the order they were checked.
+    pq_checks: tuple[PQCheck, ...] = dc_field(default=(), compare=False)
+
+    @property
+    def pq_verified(self) -> bool | None:
+        """``True`` verified, ``False`` failed, ``None`` not checked."""
+        if self.pq_status == PQ_VERIFIED:
+            return True
+        if self.pq_status == PQ_FAILED:
+            return False
+        return None
 
     @classmethod
     def accepted(cls) -> OversightResult:
         return cls(True, "accepted", "action is human-approved with quorum")
+
+
+def finish(pq: PQContext, result: OversightResult) -> OversightResult:
+    """Attach the post-quantum report to ``result`` and, for an accepted result,
+    write the pins staged by ``pq_pin_new``. Called once per verification, after
+    its last check: a rejected result never leaves a pin behind."""
+    fields, conflict = pq.finish(result.ok)
+    result = replace(result, **fields)
+    if conflict is not None:
+        result = replace(result, ok=False, stage="pq_signature", detail=conflict)
+    return result
 
 
 def inspect_legacy(
@@ -41,6 +95,11 @@ def inspect_legacy(
     *,
     required_m: int,
     trusted_reviewers: set[str],
+    pq_policy: str = "auto",
+    pq_key_resolver: PQKeyResolver | None = None,
+    pq_binding_store: BindingStore | None = None,
+    pq_trust_inline_pub: bool = False,
+    pq_pin_new: bool = False,
 ) -> OversightResult:
     """Inspect a 0.1-style record: was ``action`` approved by ``approval`` with an
     M-of-N human quorum? Historical evidence only — never permission (SPEC §5).
@@ -60,14 +119,45 @@ def inspect_legacy(
        approval (``verify_quorum``).
     7. ``authority`` — ``sm_arp.verify_authority_chain`` admits ``action`` under
        ``approval`` (grant authenticated; scope, expiry, grantee, principal).
+
+    Post-quantum signatures (``pq_policy`` and the other ``pq_*`` arguments, the
+    same for every record checked): stage ``pq_signature`` follows stage 1 (the
+    approval, which is also the grant of stage 7) and stage 3 (the executed
+    action), and each witness of stage 6 is held to the same policy. A pin is
+    written only when every stage accepted.
+
+    Never raises for hostile records (stage ``evidence``).
     """
+    pq = PQContext.of(pq_policy, pq_key_resolver, pq_binding_store, pq_trust_inline_pub, pq_pin_new)
+    try:
+        result = _inspect_legacy(action, approval, required_m, trusted_reviewers, pq)
+    except HOSTILE_INPUT_ERRORS:
+        result = OversightResult(False, "evidence", "malformed approval or action")
+    return finish(pq, result)
+
+
+def _inspect_legacy(
+    action: dict[str, Any],
+    approval: dict[str, Any],
+    required_m: int,
+    trusted_reviewers: set[str],
+    pq: PQContext,
+) -> OversightResult:
+    if not bounded_issuer(approval):
+        return OversightResult(False, "receipt", "approval receipt invalid: issuer_did too long")
     receipt = verify_receipt(approval)
     if not receipt.ok:
         return OversightResult(False, "receipt", f"approval receipt invalid: {receipt.detail}")
+    checked = pq.receipt(ROLE_GESTURE, approval)
+    if not checked.accepted:
+        return OversightResult(False, "pq_signature", f"approval: {checked.detail}")
     if approval.get("issuer_did") not in trusted_reviewers:
         return OversightResult(False, "issuer", "approval was not issued by a trusted reviewer")
-    if not verify_signature(action).ok:
+    if not bounded_issuer(action) or not verify_signature(action).ok:
         return OversightResult(False, "signature", "invalid execution signature")
+    checked = pq.receipt(ROLE_ACTION, action)
+    if not checked.accepted:
+        return OversightResult(False, "pq_signature", f"executed action: {checked.detail}")
     osp = approval.get("action", {}).get("machine_payload", {}).get(OVERSIGHT_KEY, {})
     if osp.get("decision") != APPROVED:
         return OversightResult(
@@ -81,7 +171,7 @@ def inspect_legacy(
     if action.get("action", {}).get("granted_by_receipt_id") != approval.get("receipt_id"):
         return OversightResult(False, "reviews_mismatch", "action does not reference this approval")
 
-    q = verify_quorum(approval, m=required_m, trusted=trusted_reviewers)
+    q = check_quorum(approval, m=required_m, trusted=trusted_reviewers, pq=pq, gesture_checked=True)
     if not q.ok:
         return OversightResult(False, q.stage, q.detail)
 
