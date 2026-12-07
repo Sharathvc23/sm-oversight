@@ -177,6 +177,16 @@ count ≥ `m`. Since 0.4 a witness entry MAY carry a post-quantum co-signature
 (member `hybrid_signatures`), and a witness whose entry the post-quantum policy
 rejects is not counted (see "Post-quantum signatures").
 
+**Ed25519 keys that identify nobody (0.4.0).** A verifier MUST refuse an Ed25519
+public key that encodes a point of small order (any of its encodings) or is not
+canonically encoded (`y ≥ p`, RFC 8032 §5.1.3), wherever it meets one: a witness, a
+vote signer, a reviewer in a `Policy`, and the issuer of a gesture, proposal,
+decision, executed action or outcome. Nobody holds the private key of such a point,
+and under the neutral point a single signature verifies every message. A witness
+or vote under one is not counted; a receipt issued under one is rejected at stage
+`receipt` (or `evidence` for an outcome); a `Policy` naming one as a reviewer raises
+`ValueError`.
+
 ## 5. The gate — historical inspection only
 Category-level approval is not permission to execute. The permission-granting path
 is the 0.2 exact-action protocol above: `sm_oversight.exact.preflight` authenticates

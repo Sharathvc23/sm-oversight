@@ -28,8 +28,9 @@ from dataclasses import field as dc_field
 from typing import TYPE_CHECKING, Any
 
 from cryptography.exceptions import InvalidSignature
-from sm_arp import Identity, canonical_bytes, pubkey_from_did, verify_receipt
+from sm_arp import Identity, canonical_bytes, verify_receipt
 
+from .keys import usable_did, verifying_key
 from .pq import (
     COSIGNATURE_MEMBER,
     MAX_DID_CHARS,
@@ -131,13 +132,18 @@ class QuorumResult:
 
 
 def bounded_issuer(receipt: object) -> bool:
-    """False for a receipt whose ``issuer_did`` is a string too long to decode.
+    """False for a receipt whose ``issuer_did`` is a string too long to decode, or a
+    ``did:key`` whose Ed25519 key identifies nobody (``keys.ed25519_key_problem``).
 
     Anything else is left to ``sm_arp`` to judge."""
     if not isinstance(receipt, dict):
         return True
     issuer = receipt.get("issuer_did")
-    return not (isinstance(issuer, str) and len(issuer) > MAX_DID_CHARS)
+    if not isinstance(issuer, str):
+        return True
+    if len(issuer) > MAX_DID_CHARS:
+        return False
+    return not issuer.startswith("did:key:") or usable_did(issuer)
 
 
 def verify_quorum(
@@ -197,7 +203,7 @@ def check_quorum(
     if type(m) is not int or not 1 <= m <= len(trusted):
         return QuorumResult(False, "quorum", "invalid threshold")
     if not bounded_issuer(gesture):
-        return QuorumResult(False, "receipt", "gesture receipt invalid: issuer_did too long")
+        return QuorumResult(False, "receipt", "gesture receipt invalid: issuer_did unusable")
     receipt = verify_receipt(gesture)
     if not receipt.ok:
         return QuorumResult(False, "receipt", f"gesture receipt invalid: {receipt.detail}")
@@ -217,7 +223,7 @@ def check_quorum(
         if not isinstance(did, str) or did in seen or did not in trusted:
             continue
         try:
-            pubkey_from_did(did).verify(base64.b64decode(str(w["signature"]), validate=True), body)
+            verifying_key(did).verify(base64.b64decode(str(w["signature"]), validate=True), body)
         except (InvalidSignature, ValueError, KeyError, TypeError, binascii.Error):
             continue
         checked = pq.cosignature(ROLE_WITNESS, w, did, body)
