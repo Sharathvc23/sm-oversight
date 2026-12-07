@@ -20,14 +20,18 @@ Approvals and votes are long-lived evidence. Every record can carry an ML-DSA (F
 
 ```python
 from sm_signing import SigAlg, generate_secret, load_signer
-from sm_oversight.pq import issuer_key_resolver
+from sm_signing import multikey_encode
+from sm_oversight import pq_issuer_key_resolver
 
 owner_pq = load_signer(SigAlg.ML_DSA_65, generate_secret(SigAlg.ML_DSA_65))
 decision = decide(owner, proposal, policy, decision="approve", expires=expiry, pq_signer=owner_pq)
 votes = [vote(owner, decision, pq_signer=owner_pq)]
 
 # Trust each reviewer's ML-DSA key for that reviewer only.
-resolver = issuer_key_resolver({owner.did: owner_pq.public_key_bytes(), agent.did: agent_pq.public_key_bytes()})
+resolver = pq_issuer_key_resolver({
+    owner.did: [multikey_encode(owner_pq.alg, owner_pq.public_key_bytes())],
+    agent.did: [multikey_encode(agent_pq.alg, agent_pq.public_key_bytes())],
+})
 result = preflight(proposal, decision, votes, policy, request, at=now,
                    pq_policy="pq-required", pq_key_resolver=resolver)
 print(result.ok, result.pq_status, result.pq_reason, result.pq_key_source)
@@ -38,7 +42,8 @@ print(result.ok, result.pq_status, result.pq_reason, result.pq_key_source)
 - Results report the post-quantum outcome separately from `ok`: `pq_present`, `pq_status` (`verified` / `failed` / `not-checked`), `pq_reason`, `pq_key_source`, `pq_checks`. `ok=True` with `not-checked` means the verdict rests on Ed25519 only.
 - Receipts carry the container in `extensions`, covered by the Ed25519 signature. Votes and witness entries carry it as a `hybrid_signatures` member that the Ed25519 signature does not cover; their post-quantum key must come from your resolver or a pin (never from the entry's own `pub`, whatever `pq_trust_inline_pub` says), and only `pq-required` (or a pin) notices if it was removed.
 - `pq-required` needs keys you trust: a resolver or pinned keys, one ML-DSA key per reviewer. Configure or pin them early; once Ed25519 can be forged, a key binding is only as good as the record of it made before then. `pq_pin_new` pins only keys from the resolver; a receipt's own `pub` is pinned only with `pq_trust_inline_pub=True` (trust on first use), a vote's or witness's never.
-- `pq_trust_inline_pub=True` together with a resolver needs one that can say "this signer is enrolled": `issuer_key_resolver` (also exported as `pq_issuer_key_resolver`) is marked for it; on a resolver of your own, set `__sm_pq_issuer_aware__ = True` once it never returns `None` for a signer it holds keys for. Any other resolver with the switch raises `ValueError`. `pq_verified` is `True` only for keys from your resolver or a pin.
+- `pq_issuer_key_resolver({did: [multibase ML-DSA key, ...]})` takes one or more keys per signer, written as a container's `pub` is. `sm_oversight.pq.issuer_key_resolver({did: raw key bytes})` takes one raw key per signer. Both check every value when the resolver is built: `None`, an empty list, or anything that is not an ML-DSA public key raises, because a listed signer must never get `None`. Asked about an unknown `kid` of a listed signer, both answer with that signer's own key, so the entry fails `kid-mismatch` and the record is rejected under `auto` as under `pq-required`.
+- `pq_trust_inline_pub=True` together with a resolver needs one that can say "this signer is enrolled": both helpers mark theirs; on a resolver of your own, set `__sm_pq_issuer_aware__ = True` once it never returns `None` for a signer it holds keys for. Any other resolver with the switch raises `ValueError`, and so does a `PQContext` built directly with one (any truthy switch counts). The marker is a promise about behaviour: `functools.partial`, a lambda and a bound method that wrap a marked resolver drop it (the call then raises), while `functools.wraps` / `update_wrapper` and `functools.lru_cache` copy it, so such a wrapper must keep the contract (never return `None` for a signer the resolver holds keys for). `pq_verified` is `True` only for keys from your resolver or a pin.
 - A rejected verdict is never reported as post-quantum verified (`pq_reason="verdict-rejected"`). The owner terminal signs with Ed25519 only, so under `--pq-policy pq-required` it checks and then stops without signing, and says why.
 
 Verifiers from 0.3 accept hybrid records unchanged. Details, wire layout and limits: [SPEC.md](SPEC.md), "Post-quantum signatures". Vectors: `conformance/pq/`.

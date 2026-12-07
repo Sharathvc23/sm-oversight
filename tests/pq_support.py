@@ -64,6 +64,13 @@ def ml_dsa(label: str, alg: str = "ml-dsa-65") -> Any:
     return load_signer(SigAlg(alg), hashlib.sha256(f"test ml-dsa {label}".encode()).digest())
 
 
+def multikey_of(signer: Any) -> str:
+    """The signer's ML-DSA public key as a container's ``pub`` member writes it."""
+    from sm_signing import multikey_encode
+
+    return str(multikey_encode(signer.alg, signer.public_key_bytes()))
+
+
 def resolver_for(keys: dict[str, Any]) -> Any:
     """A correct, issuer-aware resolver over ``{did: signer}``: the key of the
     signer asked about, whatever kid is asked. A listed signer never gets ``None``,

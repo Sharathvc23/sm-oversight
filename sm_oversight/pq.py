@@ -45,7 +45,7 @@ import base64
 import hashlib
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
@@ -109,13 +109,13 @@ MAX_DID_CHARS = 64
 #: the verifier trusts **for that signer**, or ``None``. ``signer_did`` is the
 #: Ed25519 identity that signed the record being checked. A resolver must never
 #: answer for one signer with a key it holds for another. The simplest correct
-#: resolver is a map from signer to key (:func:`issuer_key_resolver`). If it
+#: resolver is a map from signer to keys (:func:`pq_issuer_key_resolver`). If it
 #: raises or returns something other than bytes or ``None``, the record is
 #: rejected (``resolver-error``).
 #:
 #: ``pq_trust_inline_pub=True`` together with a resolver needs a resolver marked
 #: issuer-aware (:data:`PQ_ISSUER_AWARE_MARKER`): one built by
-#: :func:`pq_issuer_key_resolver` (also named :func:`issuer_key_resolver`), or one
+#: :func:`pq_issuer_key_resolver` (or :func:`issuer_key_resolver`), or one
 #: the caller has marked after making sure it never returns ``None`` for a signer
 #: it holds keys for. A resolver that answers ``None`` for an enrolled signer's
 #: unknown ``kid`` cannot be told apart from one that has never heard of the
@@ -356,12 +356,128 @@ def cosignature_container(
 
 
 def is_issuer_aware(resolver: object) -> bool:
-    """Whether ``resolver`` carries :data:`PQ_ISSUER_AWARE_MARKER` set to ``True``."""
-    return getattr(resolver, PQ_ISSUER_AWARE_MARKER, False) is True
+    """Whether ``resolver`` carries :data:`PQ_ISSUER_AWARE_MARKER` set to ``True``
+    (not merely truthy). A resolver whose attribute lookup raises is not marked."""
+    try:
+        return getattr(resolver, PQ_ISSUER_AWARE_MARKER, False) is True
+    except Exception:  # a resolver whose attribute lookup fails is simply not marked
+        return False
+
+
+def require_issuer_aware(trust_inline_pub: object, resolver: object) -> None:
+    """Raise ``ValueError`` when trust on first use is asked for together with a
+    resolver that is not marked issuer-aware (:func:`is_issuer_aware`).
+
+    Any truthy ``trust_inline_pub`` counts as asking for it, so a non-``bool``
+    switch that reaches a :class:`PQContext` built by hand cannot slip past this
+    guard. With no resolver the switch is pure trust on first use."""
+    if trust_inline_pub and resolver is not None and not is_issuer_aware(resolver):
+        raise ValueError(
+            "pq_trust_inline_pub=True with a pq_key_resolver needs an issuer-aware "
+            "resolver: build it with sm_oversight.pq.pq_issuer_key_resolver(...), or set "
+            f"{PQ_ISSUER_AWARE_MARKER} = True on a resolver that never returns None for "
+            "a signer it holds keys for"
+        )
+
+
+#: Bounds on the maps the resolver helpers accept.
+MAX_TRUSTED_SIGNERS = 10_000
+MAX_KEYS_PER_SIGNER = 16
+#: Longest multibase public key accepted before it is decoded (ML-DSA-87 is the
+#: largest suite: a 2592-byte key, base58btc-encoded with its multicodec prefix).
+MAX_PUB_CHARS = 4096
+#: Raw ML-DSA public key sizes (FIPS 204): ML-DSA-44, ML-DSA-65, ML-DSA-87.
+ML_DSA_PUBLIC_KEY_SIZES = (1312, 1952, 2592)
+
+
+def _signer_listed(did: object) -> str:
+    if not did_ok(did) or not str(did).startswith("did:key:"):
+        raise ValueError(f"a signer is not a did:key of at most {MAX_DID_CHARS} characters")
+    return str(did)
+
+
+def pq_issuer_key_resolver(trusted: Mapping[str, Iterable[str]]) -> PQKeyResolver:
+    """A :data:`PQKeyResolver` over ``trusted``: for each signer (an Ed25519
+    ``did:key``), the ML-DSA public keys the verifier trusts **for that signer**,
+    each written as a container's ``pub`` member is (multibase base58btc of
+    ``multicodec || raw public key``). This is the map the other libraries of the
+    suite take under the same name.
+
+    It returns a key only for the signer it is listed under. Asked about a
+    ``kid`` it does not hold for a listed signer, it returns one of that signer's
+    keys (one of the same suite if there is one), so the entry fails
+    (``kid-mismatch``) and the record is rejected under ``auto`` as well: a
+    listed signer never gets ``None``. Asked about a signer it lists no key for,
+    it returns ``None``. What it returns is marked issuer-aware
+    (:data:`PQ_ISSUER_AWARE_MARKER`), so it may be combined with
+    ``pq_trust_inline_pub=True`` (trust on first use for signers it does not
+    list).
+
+    Every value is checked when the resolver is built: ``None``, a string, an
+    empty list, or anything that is not a multibase ML-DSA public key raises
+    ``TypeError`` / ``ValueError`` (a listed signer with no key would answer
+    ``None``, which is exactly what an issuer-aware resolver must never do for an
+    enrolled signer). So do more than :data:`MAX_TRUSTED_SIGNERS` signers or
+    :data:`MAX_KEYS_PER_SIGNER` keys for one. Decoding a key needs the ``pq``
+    extra (:class:`PQUnavailableError` without it); an empty map does not.
+    """
+    if not isinstance(trusted, Mapping):
+        raise TypeError(
+            "trusted keys must be a mapping: signer did:key -> list of multibase public keys"
+        )
+    if len(trusted) > MAX_TRUSTED_SIGNERS:
+        raise ValueError(f"more than {MAX_TRUSTED_SIGNERS} signers")
+    held: dict[str, dict[tuple[str, str], bytes]] = {}
+    for did, keys in trusted.items():
+        signer = _signer_listed(did)
+        if (
+            keys is None
+            or isinstance(keys, str | bytes | bytearray)
+            or not isinstance(keys, Iterable)
+        ):
+            raise TypeError(f"the keys of {signer} must be a list of multibase ML-DSA public keys")
+        listed = list(keys)
+        if not listed:
+            raise ValueError(f"{signer} is listed with no key: list at least one, or leave it out")
+        if len(listed) > MAX_KEYS_PER_SIGNER:
+            raise ValueError(f"more than {MAX_KEYS_PER_SIGNER} keys for {signer}")
+        try:
+            from sm_signing import SigningError, key_id, multikey_decode
+        except ImportError as exc:
+            raise PQUnavailableError(
+                f"a resolver over ML-DSA public keys needs the hybrid profile; {_INSTALL_HINT}"
+            ) from exc
+        for encoded in listed:
+            if not isinstance(encoded, str) or not 0 < len(encoded) <= MAX_PUB_CHARS:
+                raise ValueError(f"a key of {signer} is not a multibase ML-DSA public key")
+            try:
+                alg, raw = multikey_decode(encoded)
+            except (ValueError, SigningError) as exc:
+                raise ValueError(
+                    f"a key of {signer} is not a multibase ML-DSA public key: {exc}"
+                ) from exc
+            if not alg.is_post_quantum:
+                raise ValueError(f"a key of {signer} is an {alg} key, not an ML-DSA public key")
+            held.setdefault(signer, {})[(str(alg), str(key_id(raw)))] = bytes(raw)
+
+    def resolve(signer_did: str, alg: str, kid: str) -> bytes | None:
+        keys = held.get(signer_did)
+        if not keys:
+            return None
+        found = keys.get((str(alg), kid))
+        if found is not None:
+            return found
+        same_suite = [k for (a, _), k in keys.items() if a == str(alg)]
+        return same_suite[0] if same_suite else next(iter(keys.values()))
+
+    setattr(resolve, PQ_ISSUER_AWARE_MARKER, True)
+    return resolve
 
 
 def issuer_key_resolver(keys: Mapping[str, bytes]) -> PQKeyResolver:
-    """A resolver over ``{signer_did: raw ML-DSA public key}``.
+    """A resolver over ``{signer_did: raw ML-DSA public key}``: one key per
+    signer, as raw bytes. :func:`pq_issuer_key_resolver` takes the suite's map of
+    multibase keys instead; both build the same kind of resolver.
 
     It answers for a signer only with that signer's own key, whatever ``kid`` is
     asked: an entry signed by another key then fails ``kid-mismatch`` instead of
@@ -369,18 +485,34 @@ def issuer_key_resolver(keys: Mapping[str, bytes]) -> PQKeyResolver:
     so what it returns is marked issuer-aware (:data:`PQ_ISSUER_AWARE_MARKER`) and
     may be combined with ``pq_trust_inline_pub=True`` (trust on first use for
     signers it does not list).
+
+    Every value is checked when the resolver is built: anything but bytes of an
+    ML-DSA public key's size (``None`` included) raises ``TypeError`` /
+    ``ValueError``.
     """
-    table = dict(keys)
+    if not isinstance(keys, Mapping):
+        raise TypeError("keys must be a mapping: signer did:key -> raw ML-DSA public key bytes")
+    if len(keys) > MAX_TRUSTED_SIGNERS:
+        raise ValueError(f"more than {MAX_TRUSTED_SIGNERS} signers")
+    table: dict[str, bytes] = {}
+    for did, key in keys.items():
+        signer = _signer_listed(did)
+        if not isinstance(key, bytes | bytearray | memoryview):
+            raise TypeError(
+                f"the key of {signer} must be raw ML-DSA public key bytes, got {type(key).__name__}"
+            )
+        if len(key) not in ML_DSA_PUBLIC_KEY_SIZES:
+            raise ValueError(
+                f"the key of {signer} is {len(key)} bytes, not an ML-DSA public key "
+                f"({', '.join(map(str, ML_DSA_PUBLIC_KEY_SIZES))} bytes)"
+            )
+        table[signer] = bytes(key)
 
     def resolve(signer_did: str, alg: str, kid: str) -> bytes | None:
         return table.get(signer_did)
 
     setattr(resolve, PQ_ISSUER_AWARE_MARKER, True)
     return resolve
-
-
-#: The same helper under the name the other libraries of the suite use.
-pq_issuer_key_resolver = issuer_key_resolver
 
 
 class PinStage:
@@ -564,6 +696,10 @@ class PQContext:
     stage: PinStage | None
     checks: list[PQCheck] = field(default_factory=list)
 
+    def __post_init__(self) -> None:
+        # A PQContext built directly, not through :meth:`of`, gets the same refusal.
+        require_issuer_aware(self.trust_inline_pub, self.resolver)
+
     @classmethod
     def of(
         cls,
@@ -592,17 +728,7 @@ class PQContext:
             raise TypeError(
                 "pq_key_resolver must be callable: (signer_did, alg, kid) -> key bytes or None"
             )
-        if (
-            pq_trust_inline_pub
-            and pq_key_resolver is not None
-            and not is_issuer_aware(pq_key_resolver)
-        ):
-            raise ValueError(
-                "pq_trust_inline_pub=True with a pq_key_resolver needs an issuer-aware "
-                "resolver: build it with sm_oversight.pq.pq_issuer_key_resolver(...), or set "
-                f"{PQ_ISSUER_AWARE_MARKER} = True on a resolver that never returns None for "
-                "a signer it holds keys for"
-            )
+        require_issuer_aware(pq_trust_inline_pub, pq_key_resolver)
         if pq_binding_store is not None and not (
             callable(getattr(pq_binding_store, "get", None))
             and callable(getattr(pq_binding_store, "pin", None))
@@ -830,6 +956,10 @@ __all__ = [
     "COSIGNATURE_MEMBER",
     "COSIGNATURE_PURPOSE",
     "MAX_DID_CHARS",
+    "MAX_KEYS_PER_SIGNER",
+    "MAX_PUB_CHARS",
+    "MAX_TRUSTED_SIGNERS",
+    "ML_DSA_PUBLIC_KEY_SIZES",
     "PQ_EXTENSION_KEY",
     "PQ_FAILED",
     "PQ_ISSUER_AWARE_MARKER",
@@ -861,5 +991,6 @@ __all__ = [
     "pq_fields",
     "pq_issuer_key_resolver",
     "receipt_pq_signing_input",
+    "require_issuer_aware",
     "status_line",
 ]

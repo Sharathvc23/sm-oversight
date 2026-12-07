@@ -148,7 +148,7 @@ def test_one_relay_key_on_two_ed25519_only_witnesses(panel: Panel) -> None:
         m=2,
         trusted=TRUSTED,
         pq_policy="pq-required",
-        pq_key_resolver=pq_issuer_key_resolver({R1.did: panel.pq[R1.did].public_key_bytes()}),
+        pq_key_resolver=pq_issuer_key_resolver({R1.did: [_multikey(panel.pq[R1.did])]}),
         pq_binding_store=s,
         pq_trust_inline_pub=True,
         pq_pin_new=True,

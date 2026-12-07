@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from pq_support import Bundle, ml_dsa, require_pq
+from pq_support import Bundle, ml_dsa, multikey_of, require_pq
 from test_pq_legacy import R1, R2, TRUSTED, Panel
 
 from sm_oversight import PQ_ISSUER_AWARE_MARKER, pq_issuer_key_resolver, verify_quorum
@@ -148,14 +148,14 @@ def test_trust_on_first_use_without_a_resolver_is_unchanged(b: Bundle) -> None:
 # ── the issuer-aware resolver ───────────────────────────────────────────────
 
 
-def test_the_helper_is_the_existing_issuer_key_resolver_and_is_marked() -> None:
-    assert pq_issuer_key_resolver is issuer_key_resolver
+def test_both_helpers_mark_what_they_build() -> None:
     assert getattr(pq_issuer_key_resolver({}), PQ_ISSUER_AWARE_MARKER) is True
+    assert getattr(issuer_key_resolver({}), PQ_ISSUER_AWARE_MARKER) is True
 
 
 @pytest.mark.parametrize("policy", ["auto", "pq-required"])
 def test_the_helper_refuses_an_inline_key_for_an_enrolled_signer(b: Bundle, policy: str) -> None:
-    resolver = pq_issuer_key_resolver({did: s.public_key_bytes() for did, s in b.pq.items()})
+    resolver = pq_issuer_key_resolver({did: [multikey_of(s)] for did, s in b.pq.items()})
     p, d, votes = attacked(b)
     s = store()
     kw: dict[str, Any] = {
@@ -176,7 +176,7 @@ def test_the_helper_refuses_an_inline_key_for_an_enrolled_signer(b: Bundle, poli
 
 def test_the_helper_leaves_trust_on_first_use_to_unlisted_signers(b: Bundle) -> None:
     reviewers = pq_issuer_key_resolver(
-        {i.did: b.pq[i.did].public_key_bytes() for i in (b.owner, b.second)}
+        {i.did: [multikey_of(b.pq[i.did])] for i in (b.owner, b.second)}
     )
     p, d, votes, policy, req = b.parts()
     r = preflight(
@@ -210,7 +210,7 @@ def test_panel_with_the_helper_and_trust_on_first_use() -> None:
         m=1,
         trusted=TRUSTED,
         pq_policy="pq-required",
-        pq_key_resolver=pq_issuer_key_resolver({R2.did: panel.pq[R2.did].public_key_bytes()}),
+        pq_key_resolver=pq_issuer_key_resolver({R2.did: [multikey_of(panel.pq[R2.did])]}),
         pq_trust_inline_pub=True,
     )
     # R1's gesture receipt counts on first use; R2's witness key is enrolled.

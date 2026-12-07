@@ -33,6 +33,7 @@ from .pq import (
     PQCheck,
     PQKeyResolver,
     PQUnavailableError,
+    is_issuer_aware,
     pq_available,
     pq_issuer_key_resolver,
 )
@@ -57,6 +58,7 @@ __all__ = [
     "add_witness",
     "build_oversight_approval",
     "build_oversight_decision",
+    "is_issuer_aware",
     "pq_available",
     "pq_issuer_key_resolver",
     "verify_oversight",
