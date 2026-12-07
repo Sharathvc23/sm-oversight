@@ -15,10 +15,10 @@ from sm_arp import (
     Identity,
     build_action,
     chain_link,
-    pubkey_from_did,
     verify_receipt,
 )
 
+from .keys import usable_did, verifying_key
 from .pq import (
     COSIGNATURE_MEMBER,
     ROLE_DECISION,
@@ -28,7 +28,6 @@ from .pq import (
     PQContext,
     PQKeyResolver,
     cosignature_container,
-    did_ok,
     issue,
 )
 from .verify import OversightResult, finish
@@ -65,7 +64,7 @@ class Policy:
         if {self.agent, self.executor}.intersection(self.reviewers):
             raise ValueError("reviewers must use keys independent of the agent and executor")
         for reviewer in self.reviewers:
-            pubkey_from_did(reviewer)
+            verifying_key(reviewer)
 
     def digest(self) -> str:
         return _digest({**vars(self), "reviewers": sorted(self.reviewers)})
@@ -208,7 +207,7 @@ def check_bundle(
     try:
         validate_value(outgoing)
         for role, item in ((ROLE_PROPOSAL, proposal), (ROLE_DECISION, decision)):
-            if not did_ok(item["issuer_did"]):
+            if not usable_did(item["issuer_did"]):
                 return OversightResult(False, "receipt", "invalid receipt or principal")
             result = verify_receipt(item)
             if not result.ok or item["principal_did"] != policy.principal:
@@ -258,7 +257,7 @@ def check_bundle(
             if signer not in policy.reviewers or signer in signers:
                 return OversightResult(False, "quorum", "ineligible or repeated reviewer")
             message = _vote_bytes(decision, signer)
-            pubkey_from_did(signer).verify(
+            verifying_key(signer).verify(
                 base64.b64decode(entry["signature"], validate=True), message
             )
             checked = pq.cosignature(ROLE_VOTE, entry, signer, message)
@@ -362,7 +361,7 @@ def _inspect_outcome(
     try:
         evidence = outcome["action"]["machine_payload"]
         if (
-            did_ok(outcome["issuer_did"])
+            usable_did(outcome["issuer_did"])
             and verify_receipt(outcome).ok
             and outcome["issuer_did"] == policy.executor
             and outcome["principal_did"] == policy.principal

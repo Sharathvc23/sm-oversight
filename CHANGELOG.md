@@ -42,6 +42,16 @@ and behaves as before without the new extra.
   default output against a frozen copy of the 0.3.0 code, and that 0.3.0's
   verifier accepts the new vectors.
 
+### Fixed (deep verification against independent references)
+- **Ed25519 keys that identify nobody are refused** (SPEC §4). A witness, a vote
+  signer, a `Policy` reviewer, or the issuer of a gesture, proposal, decision,
+  executed action or outcome could use a key that encodes a point of small order,
+  or a non-canonical encoding (`y ≥ p`). Under the neutral point, one constant
+  signature verified every message, so a `trusted` set or `Policy` that named such
+  a key counted a vote nobody made. The check is local (`sm_oversight.keys`,
+  standard library only). `bounded_issuer` now also refuses such an issuer, and the
+  stage `receipt` detail reads `issuer_did unusable`.
+
 ### Changed
 - `verify_quorum` and `inspect_legacy` return stage `evidence` for a malformed
   gesture or approval instead of raising, and every verifier refuses a `did:key`

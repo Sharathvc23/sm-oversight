@@ -151,7 +151,7 @@ def _inspect_legacy(
     pq: PQContext,
 ) -> OversightResult:
     if not bounded_issuer(approval):
-        return OversightResult(False, "receipt", "approval receipt invalid: issuer_did too long")
+        return OversightResult(False, "receipt", "approval receipt invalid: issuer_did unusable")
     receipt = verify_receipt(approval)
     if not receipt.ok:
         return OversightResult(False, "receipt", f"approval receipt invalid: {receipt.detail}")

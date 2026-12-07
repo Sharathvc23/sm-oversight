@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from sm_arp import Identity, chain_link, verify_receipt
 
 from .exact import Policy, Receipt, decide, preflight, vote
+from .keys import usable_did
 from .pq import (
     PQ_POLICIES,
     PQ_VERIFIED,
@@ -86,7 +87,7 @@ def review_report(
 
 
 def _review(proposal: Receipt, policy: Policy, pq: PQContext) -> str:
-    if not did_ok(proposal["issuer_did"]) or not verify_receipt(proposal).ok:
+    if not usable_did(proposal["issuer_did"]) or not verify_receipt(proposal).ok:
         raise ValueError("invalid proposal signature")
     checked = pq.receipt(ROLE_PROPOSAL, proposal)
     if not checked.accepted:
