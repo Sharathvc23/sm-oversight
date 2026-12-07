@@ -31,6 +31,7 @@ from sm_oversight.pq import (
     ROLE_WITNESS,
     PinStage,
     cosignature_container,
+    pq_issuer_key_resolver,
     status_line,
 )
 from sm_oversight.quorum import witness_bytes
@@ -147,7 +148,7 @@ def test_one_relay_key_on_two_ed25519_only_witnesses(panel: Panel) -> None:
         m=2,
         trusted=TRUSTED,
         pq_policy="pq-required",
-        pq_key_resolver=lambda d, a, k: panel.resolver(d, a, k) if d == R1.did else None,
+        pq_key_resolver=pq_issuer_key_resolver({R1.did: [_multikey(panel.pq[R1.did])]}),
         pq_binding_store=s,
         pq_trust_inline_pub=True,
         pq_pin_new=True,
@@ -223,14 +224,25 @@ def test_unknown_receipt_key_is_not_an_inline_key(panel: Panel) -> None:
         approval, m=1, trusted=TRUSTED, pq_policy="pq-required", pq_key_resolver=knows_nobody
     )
     assert not q.ok and q.stage == "pq_signature"
-    # With trust on first use the receipt's key counts; the Ed25519-only witness
-    # still has no post-quantum signature, so the quorum is short.
+    # Trust on first use needs a resolver that can say "enrolled": a bare one is
+    # refused outright.
+    with pytest.raises(ValueError, match="pq_issuer_key_resolver"):
+        verify_quorum(
+            approval,
+            m=1,
+            trusted=TRUSTED,
+            pq_policy="pq-required",
+            pq_key_resolver=knows_nobody,
+            pq_trust_inline_pub=True,
+        )
+    # With an issuer-aware resolver that lists nobody, the receipt's key counts; the
+    # Ed25519-only witness still has no post-quantum signature, so the quorum is short.
     q = verify_quorum(
         approval,
         m=1,
         trusted=TRUSTED,
         pq_policy="pq-required",
-        pq_key_resolver=knows_nobody,
+        pq_key_resolver=pq_issuer_key_resolver({}),
         pq_trust_inline_pub=True,
     )
     assert q.pq_checks[0].accepted and q.pq_checks[0].key_source == "inline"

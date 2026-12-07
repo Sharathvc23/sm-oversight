@@ -22,6 +22,7 @@ from sm_arp import verify_authority_chain, verify_receipt, verify_signature
 from .context import APPROVED, OVERSIGHT_KEY
 from .pq import (
     PQ_FAILED,
+    PQ_KEY_INLINE,
     PQ_NOT_CHECKED,
     PQ_NOT_EVALUATED,
     PQ_VERIFIED,
@@ -66,7 +67,13 @@ class OversightResult:
 
     @property
     def pq_verified(self) -> bool | None:
-        """``True`` verified, ``False`` failed, ``None`` not checked."""
+        """``True`` verified under keys the verifier vouches for (weakest
+        ``pq_key_source`` ``resolver`` or ``pinned``), ``False`` failed, ``None``
+        otherwise: not checked, or verified only under a key a record itself
+        carries (``pq_key_source == "inline"``), which anyone who can forge the
+        Ed25519 signature can produce. ``pq_status`` still says ``verified``."""
+        if self.pq_status == PQ_VERIFIED and self.pq_key_source == PQ_KEY_INLINE:
+            return None
         if self.pq_status == PQ_VERIFIED:
             return True
         if self.pq_status == PQ_FAILED:
