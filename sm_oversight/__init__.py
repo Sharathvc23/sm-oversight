@@ -28,11 +28,13 @@ from .context import APPROVED, DENIED, ESCALATED, OVERSIGHT_KEY
 from .gesture import build_oversight_approval, build_oversight_decision
 from .pq import (
     PQ_EXTENSION_KEY,
+    PQ_ISSUER_AWARE_MARKER,
     PQ_POLICIES,
     PQCheck,
     PQKeyResolver,
     PQUnavailableError,
     pq_available,
+    pq_issuer_key_resolver,
 )
 from .quorum import QuorumResult, add_witness, verify_quorum
 from .verify import OversightResult, verify_oversight
@@ -45,6 +47,7 @@ __all__ = [
     "ESCALATED",
     "OVERSIGHT_KEY",
     "PQ_EXTENSION_KEY",
+    "PQ_ISSUER_AWARE_MARKER",
     "PQ_POLICIES",
     "OversightResult",
     "PQCheck",
@@ -55,6 +58,7 @@ __all__ = [
     "build_oversight_approval",
     "build_oversight_decision",
     "pq_available",
+    "pq_issuer_key_resolver",
     "verify_oversight",
     "verify_quorum",
 ]

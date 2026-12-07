@@ -66,12 +66,16 @@ def ml_dsa(label: str, alg: str = "ml-dsa-65") -> Any:
 
 def resolver_for(keys: dict[str, Any]) -> Any:
     """A correct, issuer-aware resolver over ``{did: signer}``: the key of the
-    signer asked about, whatever kid is asked."""
+    signer asked about, whatever kid is asked. A listed signer never gets ``None``,
+    so it carries the issuer-aware marker."""
+    from sm_oversight.pq import PQ_ISSUER_AWARE_MARKER
+
     table = {did: signer.public_key_bytes() for did, signer in keys.items()}
 
     def resolve(signer_did: str, alg: str, kid: str) -> bytes | None:
         return table.get(signer_did)
 
+    setattr(resolve, PQ_ISSUER_AWARE_MARKER, True)
     return resolve
 
 

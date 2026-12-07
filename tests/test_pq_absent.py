@@ -148,3 +148,17 @@ def test_status_line_never_claims_verified_when_not_checked(absent: None) -> Non
     _, args, at = _booking()
     line = pq.status_line(preflight(*args, at=at))
     assert line.startswith("post-quantum signature present, NOT checked")
+
+
+def test_trust_on_first_use_still_needs_an_issuer_aware_resolver() -> None:
+    """The refusal is about the call, so it holds without the extra."""
+    from sm_oversight.pq import PQ_ISSUER_AWARE_MARKER, PQContext, pq_issuer_key_resolver
+
+    def bare(signer_did: str, alg: str, kid: str) -> bytes | None:
+        return None
+
+    with pytest.raises(ValueError, match="pq_issuer_key_resolver"):
+        PQContext.of("auto", bare, None, True, False)
+    setattr(bare, PQ_ISSUER_AWARE_MARKER, True)
+    assert PQContext.of("auto", bare, None, True, False).trust_inline_pub is True
+    assert PQContext.of("auto", pq_issuer_key_resolver({}), None, True, False).trust_inline_pub

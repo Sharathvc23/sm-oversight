@@ -57,6 +57,20 @@ and behaves as before without the new extra.
 - The owner terminal ends with a message, not a traceback, for a rejected
   proposal or a bad `--pq-keys` file, and under `--pq-policy pq-required` it
   checks and then stops without signing, saying why (it signs with Ed25519 only).
+- **Trust on first use needs an issuer-aware resolver** (a tightening of an
+  opt-in path). `pq_trust_inline_pub=True` together with a `pq_key_resolver`
+  raises `ValueError` unless the resolver carries `__sm_pq_issuer_aware__ = True`
+  (`PQ_ISSUER_AWARE_MARKER`). A resolver that returned `None` for an enrolled
+  signer's unknown `kid` let a receipt's own `pub` stand in for the enrolled key:
+  accepted, counted under `pq-required`, and pinned with `pq_pin_new`.
+  `issuer_key_resolver` sets the marker and is also exported as
+  `pq_issuer_key_resolver`. The opt-in without a resolver is unchanged, and so is
+  every verdict on the default path.
+- `OversightResult.pq_verified` is `None` when the weakest key source is `inline`
+  (a key only a record itself carries), and `status_line` says it is not a
+  trusted key; `pq_status` still says `verified`. Stored vectors are
+  byte-identical, and no vector configuration changed (none combines a resolver
+  with `pq_trust_inline_pub`).
 
 ### Security
 - A vote's or witness entry's own `pub` is never trusted and never pinned, whatever

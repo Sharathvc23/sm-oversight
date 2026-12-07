@@ -112,7 +112,23 @@ MAX_DID_CHARS = 64
 #: resolver is a map from signer to key (:func:`issuer_key_resolver`). If it
 #: raises or returns something other than bytes or ``None``, the record is
 #: rejected (``resolver-error``).
+#:
+#: ``pq_trust_inline_pub=True`` together with a resolver needs a resolver marked
+#: issuer-aware (:data:`PQ_ISSUER_AWARE_MARKER`): one built by
+#: :func:`pq_issuer_key_resolver` (also named :func:`issuer_key_resolver`), or one
+#: the caller has marked after making sure it never returns ``None`` for a signer
+#: it holds keys for. A resolver that answers ``None`` for an enrolled signer's
+#: unknown ``kid`` cannot be told apart from one that has never heard of the
+#: signer, and trust on first use would then let a receipt's own ``pub`` stand in
+#: for the enrolled key.
 PQKeyResolver = Callable[[str, str, str], bytes | None]
+
+#: The attribute that marks a key resolver as issuer-aware. Set to ``True`` by
+#: :func:`pq_issuer_key_resolver` on what it returns; a caller may set it on a
+#: resolver of their own that follows the same rule. Trust on first use
+#: (``pq_trust_inline_pub=True``) together with a resolver is refused unless the
+#: resolver carries it.
+PQ_ISSUER_AWARE_MARKER = "__sm_pq_issuer_aware__"
 
 _INSTALL_HINT = "install the 'pq' extra: pip install 'sm-oversight[pq]'"
 
@@ -339,19 +355,32 @@ def cosignature_container(
 # ── verification ─────────────────────────────────────────────────────────────
 
 
+def is_issuer_aware(resolver: object) -> bool:
+    """Whether ``resolver`` carries :data:`PQ_ISSUER_AWARE_MARKER` set to ``True``."""
+    return getattr(resolver, PQ_ISSUER_AWARE_MARKER, False) is True
+
+
 def issuer_key_resolver(keys: Mapping[str, bytes]) -> PQKeyResolver:
     """A resolver over ``{signer_did: raw ML-DSA public key}``.
 
     It answers for a signer only with that signer's own key, whatever ``kid`` is
     asked: an entry signed by another key then fails ``kid-mismatch`` instead of
-    falling back to the record's own ``pub``.
+    falling back to the record's own ``pub``. A listed signer never gets ``None``,
+    so what it returns is marked issuer-aware (:data:`PQ_ISSUER_AWARE_MARKER`) and
+    may be combined with ``pq_trust_inline_pub=True`` (trust on first use for
+    signers it does not list).
     """
     table = dict(keys)
 
     def resolve(signer_did: str, alg: str, kid: str) -> bytes | None:
         return table.get(signer_did)
 
+    setattr(resolve, PQ_ISSUER_AWARE_MARKER, True)
     return resolve
+
+
+#: The same helper under the name the other libraries of the suite use.
+pq_issuer_key_resolver = issuer_key_resolver
 
 
 class PinStage:
@@ -509,6 +538,11 @@ def status_line(result: Any) -> str:
         )
     if status == PQ_VERIFIED:
         source = getattr(result, "pq_key_source", None)
+        if source == PQ_KEY_INLINE:
+            return (
+                "post-quantum signatures verify, but at least one only under a key the record "
+                "itself carries (inline), which is not a trusted key"
+            )
         return f"post-quantum signatures verified (weakest key source: {source})"
     if status == PQ_FAILED:
         return f"post-quantum signature FAILED ({reason}): {detail}"
@@ -557,6 +591,17 @@ class PQContext:
         if pq_key_resolver is not None and not callable(pq_key_resolver):
             raise TypeError(
                 "pq_key_resolver must be callable: (signer_did, alg, kid) -> key bytes or None"
+            )
+        if (
+            pq_trust_inline_pub
+            and pq_key_resolver is not None
+            and not is_issuer_aware(pq_key_resolver)
+        ):
+            raise ValueError(
+                "pq_trust_inline_pub=True with a pq_key_resolver needs an issuer-aware "
+                "resolver: build it with sm_oversight.pq.pq_issuer_key_resolver(...), or set "
+                f"{PQ_ISSUER_AWARE_MARKER} = True on a resolver that never returns None for "
+                "a signer it holds keys for"
             )
         if pq_binding_store is not None and not (
             callable(getattr(pq_binding_store, "get", None))
@@ -787,6 +832,7 @@ __all__ = [
     "MAX_DID_CHARS",
     "PQ_EXTENSION_KEY",
     "PQ_FAILED",
+    "PQ_ISSUER_AWARE_MARKER",
     "PQ_KEY_INLINE",
     "PQ_KEY_PINNED",
     "PQ_KEY_RESOLVER",
@@ -809,9 +855,11 @@ __all__ = [
     "find_cosignature_container",
     "hybridize_receipt",
     "issue",
+    "is_issuer_aware",
     "issuer_key_resolver",
     "pq_available",
     "pq_fields",
+    "pq_issuer_key_resolver",
     "receipt_pq_signing_input",
     "status_line",
 ]
