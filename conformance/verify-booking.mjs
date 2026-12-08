@@ -1,4 +1,4 @@
-// Independent Node verifier for the committed booking fixture (safe integer JSON profile).
+// Independent JavaScript verifier for the committed booking fixture (safe integer JSON profile).
 import {createHash, createPublicKey, verify} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';

@@ -74,7 +74,7 @@ A rejection is stage `pq_signature`. On the legacy path it follows stage `receip
 
 ### Older verifiers
 
-Measured against sm-oversight 0.3.0 (a frozen copy of its verification code runs in the test suite) and the independent Node verifier (`conformance/verify-booking.mjs`): 0.3.0 accepts both vectors in `conformance/pq/` unchanged and the Node verifier accepts the booking vector, because neither looks at the extra receipt extension or the extra vote and witness member. They reject a receipt whose container was removed (its Ed25519 signature fails). They accept a vote or witness whose `hybrid_signatures` was removed; only a verifier with `pq-required` or a pin notices.
+Measured against sm-oversight 0.3.0 (a frozen copy of its verification code runs in the test suite) and the independent JavaScript verifier (`conformance/verify-booking.mjs`): 0.3.0 accepts both vectors in `conformance/pq/` unchanged and the JavaScript verifier accepts the booking vector, because neither looks at the extra receipt extension or the extra vote and witness member. They reject a receipt whose container was removed (its Ed25519 signature fails). They accept a vote or witness whose `hybrid_signatures` was removed; only a verifier with `pq-required` or a pin notices.
 
 ### Limitations
 

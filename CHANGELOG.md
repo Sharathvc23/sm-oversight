@@ -35,7 +35,7 @@ and behaves as before without the new extra.
 - `exact.check_bundle`, `quorum.check_quorum`: the verification steps without
   writing pins, for callers with further checks.
 - Vectors `conformance/pq/booking-hybrid.json`, `conformance/pq/legacy-hybrid.json`
-  and their generator; the Node verifier also checks the hybrid booking vector.
+  and their generator; the JavaScript verifier also checks the hybrid booking vector.
 - Tests: forgeries (tampered, stripped, swapped and moved post-quantum
   signatures, wrong key for `kid`, unknown `alg`, malformed containers, missing
   backend), issuer-aware keys, pin-last, policy on every path, byte-identical

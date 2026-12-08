@@ -10,7 +10,7 @@ readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
 authors = [{ name = "stellarminds.ai" }]
-keywords = ["nanda", "oversight", "human-in-the-loop", "eu-ai-act", "agent"]
+keywords = ["oversight", "human-in-the-loop", "eu-ai-act", "agent"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "License :: OSI Approved :: MIT License",

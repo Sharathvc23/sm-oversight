@@ -12,7 +12,7 @@ Requires `sm-arp>=0.4.0,<0.5`. Install from a pinned Git commit or run `pip inst
 4. Persist the submitted transition before calling a provider. Send the reservation key as its idempotency key. Reconcile an ambiguous response and record succeeded, failed or unknown. Use `record_outcome` for the signed observation and `inspect_outcome` for audit with trusted evidence of reservation time.
 5. Authenticate owner withdrawals in the host before calling the local store. Withdrawal can win before reservation. An operation already submitted requires provider-specific cancellation.
 
-NANDA Connect can provision an agent listing. Private assistants can use oversight directly. A deployment requiring standing delegation must validate that separately at the final adapter. Request arguments, reviewer activity and provider confirmations belong in access-controlled storage.
+An agent directory can provision an agent listing. Private assistants can use oversight directly. A deployment requiring standing delegation must validate that separately at the final adapter. Request arguments, reviewer activity and provider confirmations belong in access-controlled storage.
 
 ## Post-quantum signatures (optional)
 
@@ -68,7 +68,7 @@ Verifiers from 0.3 accept hybrid records unchanged. Details, wire layout and lim
 
 Run `python -m sm_oversight.owner proposal.json trusted-policy.json owner.pem --output approval.json` on the owner's device. Use an encrypted Ed25519 PKCS#8 PEM and install the expected policy separately from the requesting agent. The command displays the signed material arguments, checks the enrolled signer and requests an interactive decision. Pass only the resulting evidence to the executor. The local demo uses ephemeral identities; the terminal command supports a separately held persistent key.
 
-Run `node conformance/verify-booking.mjs` for the independent Node booking vector. At HTTP boundaries bound the request body before reading and use `sm_oversight.wire.parse_bundle` to reject duplicate fields, unsafe numbers and excessive nesting. Supply a trusted schema and adapter for your operation. Keep evidence bundles private; the signed request contains the material arguments in cleartext.
+Run `node conformance/verify-booking.mjs` for the independent JavaScript check of the booking vector. At HTTP boundaries bound the request body before reading and use `sm_oversight.wire.parse_bundle` to reject duplicate fields, unsafe numbers and excessive nesting. Supply a trusted schema and adapter for your operation. Keep evidence bundles private; the signed request contains the material arguments in cleartext.
 
 ### Evidence profiles
 
