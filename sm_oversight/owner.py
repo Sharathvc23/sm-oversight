@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from sm_arp import Identity, chain_link, verify_receipt
 
-from .exact import Policy, Receipt, decide, preflight, vote
+from .exact import PROPOSAL_LABEL, VERSION, Policy, Receipt, decide, preflight, vote
 from .keys import usable_did
 from .pq import (
     PQ_POLICIES,
@@ -99,9 +99,10 @@ def _review(proposal: Receipt, policy: Policy, pq: PQContext) -> str:
         or proposal["principal_did"] != policy.principal
         or action["category"] != "other"
         or action["outcome"] != "pending"
-        or payload.get("version") != "sm-oversight/0.2"
+        or payload.get("action_type_label", PROPOSAL_LABEL) != PROPOSAL_LABEL
+        or payload.get("version") != VERSION
         or payload.get("policy") != policy.digest()
-        or set(payload) != {"version", "request", "policy"}
+        or set(payload) - {"action_type_label"} != {"version", "request", "policy"}
     ):
         raise ValueError("proposal outside local policy")
     return json.dumps(

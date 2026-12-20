@@ -3,10 +3,12 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sm_arp import Identity, chain_link, verify_receipt
+from sm_arp import Identity, build_action, chain_link, issue_receipt, verify_receipt
 
 from sm_oversight import verify_oversight
 from sm_oversight.exact import (
+    PROPOSAL_LABEL,
+    VERSION,
     Policy,
     decide,
     inspect_outcome,
@@ -128,3 +130,44 @@ def test_separate_owner_review(bundle):
         review(proposal, replace(policy, revision="other"))
     with pytest.raises(ValueError):
         review({**proposal, "signature": "AA=="}, policy)
+
+
+def test_proposal_carries_the_arp_label(bundle):
+    payload = bundle[4]["action"]["machine_payload"]
+    assert payload["action_type_label"] == PROPOSAL_LABEL
+    assert set(payload) == {"action_type_label", "version", "policy", "request"}
+
+
+@pytest.mark.parametrize(
+    ("label", "admitted"),
+    [
+        (PROPOSAL_LABEL, True),
+        (None, True),
+        ("something_else", False),
+        ("Oversight_Proposal", False),
+    ],
+)
+def test_preflight_reads_the_label(label, admitted):
+    """A proposal signed before the label was written (None) is read as before."""
+    owner, agent, executor, second = (Identity.generate() for _ in range(4))
+    policy = Policy(owner.did, agent.did, executor.did, "book/1", (owner.did, second.did), 2, "r1")
+    req = {"fare": 43200, "currency": "USD", "payee": "airline:a"}
+    payload = {"version": VERSION, "policy": policy.digest(), "request": req}
+    if label is not None:
+        payload = {"action_type_label": label, **payload}
+    proposal = issue_receipt(
+        agent,
+        principal_did=policy.principal,
+        action=build_action(
+            category="other", outcome="pending", human_summary="Book", machine_payload=payload
+        ),
+    )
+    decision = decide(
+        owner,
+        proposal,
+        policy,
+        decision="approve",
+        expires=(datetime.now(UTC) + timedelta(minutes=5)).isoformat(),
+    )
+    votes = [vote(key, decision) for key in (owner, second)]
+    assert preflight(proposal, decision, votes, policy, req, at=datetime.now(UTC)).ok is admitted

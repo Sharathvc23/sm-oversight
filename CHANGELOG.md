@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **Proposals carry `machine_payload.action_type_label`** (`"oversight_proposal"`,
+  `exact.PROPOSAL_LABEL`). ARP requires it of category `other` (ARP §4.3), and
+  sm-arp 0.8.0 and later reject a proposal without it, at issue and at
+  verification. `preflight` and the owner terminal accept a proposal with this
+  label or, as signed before, with none; any other label is rejected. A proposal
+  is therefore no longer byte-for-byte what 0.3.0 produced, and a 0.3.0 verifier
+  rejects a labelled one. Decisions, votes and outcomes are unchanged.
+- The sm-arp requirement stays `>=0.4.0,<0.5`. Against sm-arp 0.8, two further
+  changes are needed before it can be lifted: the post-quantum sidecar on a witness
+  entry (`evidence.witness_signatures[].hybrid_signatures`) is a member sm-arp 0.8
+  rejects, and since 0.6.1 a reviewer-issued approval authorizes only when its
+  issuer is passed as `trusted_grant_issuers`.
+
 ## [0.4.0] — unreleased
 
 Optional post-quantum signatures. Additive: without `pq_signer` every record is
