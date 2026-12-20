@@ -38,6 +38,21 @@ if TYPE_CHECKING:
 
 Receipt = dict[str, Any]
 VERSION = "sm-oversight/0.2"
+# ARP category "other" requires machine_payload.action_type_label (ARP §4.3), and
+# sm-arp 0.8 and later reject a proposal without one.
+PROPOSAL_LABEL = "oversight_proposal"
+
+
+def _without_label(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """A proposal's payload without its ``action_type_label``, or ``None`` when the
+    label is there and is not :data:`PROPOSAL_LABEL`. Proposals signed before the
+    label was written carry none and are read as before."""
+    if not isinstance(payload, dict):
+        return None
+    rest = {k: v for k, v in payload.items() if k != "action_type_label"}
+    if "action_type_label" in payload and payload["action_type_label"] != PROPOSAL_LABEL:
+        return None
+    return rest
 
 
 def _digest(value: Any) -> str:
@@ -94,7 +109,12 @@ def propose(
             category="other",
             outcome="pending",
             human_summary=summary,
-            machine_payload={"version": VERSION, "policy": policy.digest(), "request": request},
+            machine_payload={
+                "action_type_label": PROPOSAL_LABEL,
+                "version": VERSION,
+                "policy": policy.digest(),
+                "request": request,
+            },
         ),
     )
 
@@ -230,7 +250,8 @@ def check_bundle(
         ):
             return OversightResult(False, "authority", "unexpected issuer or decision")
         if (
-            intent != {"version": VERSION, "policy": policy.digest(), "request": outgoing}
+            _without_label(intent)
+            != {"version": VERSION, "policy": policy.digest(), "request": outgoing}
             or _digest(intent["request"]) != _digest(outgoing)
             or choice
             != {

@@ -17,7 +17,7 @@ from sm_arp import build_action, canonical_bytes, issue_receipt, verify_receipt
 
 import sm_oversight
 from sm_oversight import add_witness, build_oversight_approval, build_oversight_decision
-from sm_oversight.exact import decide, propose, record_outcome, vote
+from sm_oversight.exact import PROPOSAL_LABEL, decide, propose, record_outcome, vote
 from sm_oversight.pq import (
     COSIGNATURE_MEMBER,
     PQ_EXTENSION_KEY,
@@ -46,7 +46,19 @@ def test_exact_records_byte_identical_to_0_3_0(fixed_clock: None) -> None:
     old_policy = old_exact.Policy(**vars(policy))
     new_p = propose(agent, policy, bundle.request, summary="Book")
     old_p = old_exact.propose(agent, old_policy, bundle.request, summary="Book")
-    assert _bytes(new_p) == _bytes(old_p)
+    # The proposal differs from 0.3.0's by one member: ARP category "other" requires
+    # machine_payload.action_type_label. Signed with that member added, the 0.3.0
+    # proposal is byte for byte the new one.
+    payload = old_p["action"]["machine_payload"]
+    assert new_p["action"]["machine_payload"] == {**payload, "action_type_label": PROPOSAL_LABEL}
+    labelled = issue_receipt(
+        agent,
+        principal_did=policy.principal,
+        action={**old_p["action"], "machine_payload": new_p["action"]["machine_payload"]},
+    )
+    assert _bytes(new_p) == _bytes(labelled)
+    # Every other record is 0.3.0's, given the same proposal.
+    old_p = new_p
     new_d = decide(owner, new_p, policy, decision="approve", expires="2026-12-06T10:05:00+00:00")
     old_d = old_exact.decide(
         owner, old_p, old_policy, decision="approve", expires="2026-12-06T10:05:00+00:00"
