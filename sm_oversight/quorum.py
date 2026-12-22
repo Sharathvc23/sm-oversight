@@ -13,6 +13,13 @@ and an entry written here is byte-compatible with one written by
 
 Each entry is ``{"witness_did", "signature"}`` — ``witness_did`` is the ARP §5 key.
 Entries written by sm-oversight < 0.3 carry ``signer_did`` instead; both are read.
+
+A witness's optional post-quantum co-signature travels next to the gesture, not in
+it: ``witness_pq``, a mapping ``{witness_did: hybrid container}``, as a vote's does
+next to the decision. ARP's witness entry defines no other member, and sm-arp
+(0.8 and later) rejects a receipt whose entry carries one. Gestures written by
+sm-oversight 0.4 carry the container inside the entry as ``hybrid_signatures``;
+:func:`detach_witness_pq` lifts it out, so they are still read.
 A verifier first authenticates the gesture itself (``sm_arp.verify_receipt``,
 strict), then requires ≥ M valid witness signatures from DISTINCT trusted
 reviewers. The issuer's own receipt signature is never a vote.
@@ -22,7 +29,7 @@ from __future__ import annotations
 
 import base64
 import binascii
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from dataclasses import field as dc_field
 from typing import TYPE_CHECKING, Any
@@ -32,6 +39,7 @@ from sm_arp import Identity, canonical_bytes, verify_receipt
 
 from .keys import usable_did, verifying_key
 from .pq import (
+    ARP_PQ_POLICY,
     COSIGNATURE_MEMBER,
     MAX_DID_CHARS,
     PQ_NOT_CHECKED,
@@ -82,33 +90,86 @@ def add_witness(
     *,
     pq_signer: Signer | Sequence[Signer] | None = None,
     include_pq_pub: bool = True,
+    witness_pq: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Append ``reviewer``'s witness signature to the gesture (in place).
 
     The receipt's own ``signature`` is left untouched and keeps verifying: the
-    witness list is detached evidence, outside the issuer's byte commitment.
+    witness list is detached evidence, outside the issuer's byte commitment. The
+    entry is the ARP §5 witness entry, ``{"witness_did", "signature"}``.
 
-    ``pq_signer`` (an ML-DSA signer from the ``pq`` extra, or several) adds a
-    post-quantum co-signature as the entry's ``hybrid_signatures`` member. It is
-    NOT covered by the Ed25519 witness signature (that signs fixed bytes with no
-    extension point), so a verifier takes its key only from its resolver or a
-    pin, never from the entry's own ``pub``. Without ``pq_signer`` the entry is
-    byte-for-byte what it always was.
+    ``pq_signer`` (an ML-DSA signer from the ``pq`` extra, or several) makes a
+    post-quantum co-signature and stores it in ``witness_pq`` under the reviewer's
+    DID; ``witness_pq`` is required with it, and travels next to the gesture to
+    :func:`verify_quorum` and ``verify.inspect_legacy``. It is NOT covered by the
+    Ed25519 witness signature (that signs fixed bytes with no extension point), so
+    a verifier takes its key only from its resolver or a pin, never from the
+    container's own ``pub``. The entry in the gesture is the same with or without
+    it.
     """
+    if pq_signer is not None and witness_pq is None:
+        raise ValueError(
+            "pq_signer needs witness_pq: the mapping that carries witnesses' "
+            "post-quantum co-signatures next to the gesture"
+        )
     body = witness_bytes(gesture)
     sig = reviewer.sign(body)
     entry: dict[str, Any] = {
         WITNESS_DID: reviewer.did,
         "signature": base64.b64encode(sig).decode("ascii"),
     }
-    if pq_signer is not None:
-        entry[COSIGNATURE_MEMBER] = cosignature_container(
+    if pq_signer is not None and witness_pq is not None:
+        witness_pq[reviewer.did] = cosignature_container(
             ROLE_WITNESS, reviewer.did, body, pq_signer, include_pub=include_pq_pub
         )
     evidence = gesture.setdefault("evidence", {})
     witnesses = evidence.setdefault("witness_signatures", [])
     witnesses.append(entry)
     return gesture
+
+
+def detach_witness_pq(gesture: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The gesture with every witness entry's ``hybrid_signatures`` member removed,
+    and those containers by witness DID (the first entry of a DID wins).
+
+    sm-oversight 0.4 wrote a witness's post-quantum co-signature inside its entry,
+    a member ARP's witness entry does not define, which sm-arp 0.8 and later
+    reject. Removing it changes no signature: the witness list is outside the
+    issuer's byte commitment, and the container signs the role, the witness and
+    the gesture body, not the entry. ``gesture`` is not changed; a gesture with no
+    such member is returned as it is. A malformed gesture is returned as it is,
+    for the receipt check to reject.
+    """
+    evidence = gesture.get("evidence") if isinstance(gesture, dict) else None
+    entries = evidence.get("witness_signatures") if isinstance(evidence, dict) else None
+    if (
+        not isinstance(evidence, dict)
+        or not isinstance(entries, list)
+        or not any(isinstance(e, dict) and COSIGNATURE_MEMBER in e for e in entries)
+    ):
+        return gesture, {}
+    carried: dict[str, Any] = {}
+    clean: list[Any] = []
+    for entry in entries:
+        if isinstance(entry, dict) and COSIGNATURE_MEMBER in entry:
+            container = entry[COSIGNATURE_MEMBER]
+            entry = {k: v for k, v in entry.items() if k != COSIGNATURE_MEMBER}
+            did = witness_did(entry)
+            if isinstance(did, str) and did not in carried:
+                carried[did] = container
+        clean.append(entry)
+    return {**gesture, "evidence": {**evidence, "witness_signatures": clean}}, carried
+
+
+def with_witness_pq(
+    gesture: dict[str, Any], witness_pq: Mapping[str, Any] | None
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """:func:`detach_witness_pq`, then ``witness_pq`` over what it found: a
+    container passed next to the gesture wins over one carried in its entry."""
+    if witness_pq is not None and not isinstance(witness_pq, Mapping):
+        raise TypeError("witness_pq must be a mapping of witness DID to container")
+    clean, carried = detach_witness_pq(gesture)
+    return clean, {**carried, **(witness_pq or {})}
 
 
 @dataclass
@@ -156,9 +217,15 @@ def verify_quorum(
     pq_binding_store: BindingStore | None = None,
     pq_trust_inline_pub: bool = False,
     pq_pin_new: bool = False,
+    witness_pq: Mapping[str, Any] | None = None,
 ) -> QuorumResult:
     """True iff the gesture is a valid ARP receipt AND ≥ ``m`` distinct trusted
     reviewers have valid witness signatures over it.
+
+    ``witness_pq`` is the mapping ``{witness_did: container}`` that carries the
+    witnesses' post-quantum co-signatures next to the gesture (:func:`add_witness`).
+    A container inside a witness entry, as sm-oversight 0.4 wrote it, is read too
+    (:func:`detach_witness_pq`); one in ``witness_pq`` wins.
 
     Witnesses co-sign the issuer-signed body, not the issuer's signature, so the
     receipt is authenticated first (``sm_arp.verify_receipt``, strict): a gesture
@@ -179,7 +246,9 @@ def verify_quorum(
     """
     pq = PQContext.of(pq_policy, pq_key_resolver, pq_binding_store, pq_trust_inline_pub, pq_pin_new)
     try:
-        result = check_quorum(gesture, m=m, trusted=trusted, pq=pq, gesture_checked=False)
+        result = check_quorum(
+            gesture, m=m, trusted=trusted, pq=pq, gesture_checked=False, witness_pq=witness_pq
+        )
     except HOSTILE_INPUT_ERRORS:
         result = QuorumResult(False, "evidence", "malformed gesture or witness list")
     fields, conflict = pq.finish(result.ok)
@@ -196,15 +265,17 @@ def check_quorum(
     trusted: set[str],
     pq: PQContext,
     gesture_checked: bool,
+    witness_pq: Mapping[str, Any] | None = None,
 ) -> QuorumResult:
     """:func:`verify_quorum` without writing pins, for a caller that has more
     checks to make with the same ``pq`` context. ``gesture_checked`` says the
     caller already ran the gesture's post-quantum check in ``pq``."""
     if type(m) is not int or not 1 <= m <= len(trusted):
         return QuorumResult(False, "quorum", "invalid threshold")
+    gesture, cosignatures = with_witness_pq(gesture, witness_pq)
     if not bounded_issuer(gesture):
         return QuorumResult(False, "receipt", "gesture receipt invalid: issuer_did unusable")
-    receipt = verify_receipt(gesture)
+    receipt = verify_receipt(gesture, pq_policy=ARP_PQ_POLICY)
     if not receipt.ok:
         return QuorumResult(False, "receipt", f"gesture receipt invalid: {receipt.detail}")
     if not gesture_checked:
@@ -226,7 +297,8 @@ def check_quorum(
             verifying_key(did).verify(base64.b64decode(str(w["signature"]), validate=True), body)
         except (InvalidSignature, ValueError, KeyError, TypeError, binascii.Error):
             continue
-        checked = pq.cosignature(ROLE_WITNESS, w, did, body)
+        carrier = {COSIGNATURE_MEMBER: cosignatures[did]} if did in cosignatures else {}
+        checked = pq.cosignature(ROLE_WITNESS, carrier, did, body)
         if not checked.accepted:
             # Not counted, like a witness whose Ed25519 signature fails. It is not
             # part of the verdict's post-quantum report either: the verdict does
@@ -262,7 +334,9 @@ __all__ = [
     "add_witness",
     "bounded_issuer",
     "check_quorum",
+    "detach_witness_pq",
     "verify_quorum",
+    "with_witness_pq",
     "witness_bytes",
     "witness_did",
 ]

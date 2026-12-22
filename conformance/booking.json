@@ -1,11 +1,11 @@
 {
   "policy": {
-    "principal": "did:key:z6MkkTQQeLks3BnS3hkp1FZr4QW9xi1P9RFac9m6VvTHWzhr",
-    "agent": "did:key:z6MknKhjometdhR1Wq3HGxAUx66NRBfjkVHPZS7XYwNN7nNS",
-    "executor": "did:key:z6MkokfsWpTAExU4HKbSgwnZVcQAsQB7EJmJ1747owNHe592",
+    "principal": "did:key:z6Mko79oVdh4SqbwFWJobsKWYXg9439pXog4pte633RzSx3c",
+    "agent": "did:key:z6MkshafHvUdyiNJW14egJ4KpP9159jqXVkGMSsSwfNKZPTN",
+    "executor": "did:key:z6MksA3UFWoXuUjjNxHgZvC9VQbZS7JCN7nnKvvhFbsaY7xr",
     "operation": "flight.book/1",
     "reviewers": [
-      "did:key:z6MkkTQQeLks3BnS3hkp1FZr4QW9xi1P9RFac9m6VvTHWzhr"
+      "did:key:z6Mko79oVdh4SqbwFWJobsKWYXg9439pXog4pte633RzSx3c"
     ],
     "threshold": 1,
     "revision": "1"
@@ -17,17 +17,18 @@
   },
   "proposal": {
     "version": "arp/0.1",
-    "receipt_id": "baa21693-91a5-484a-829c-32aba098a5d5",
-    "issuer_did": "did:key:z6MknKhjometdhR1Wq3HGxAUx66NRBfjkVHPZS7XYwNN7nNS",
-    "principal_did": "did:key:z6MkkTQQeLks3BnS3hkp1FZr4QW9xi1P9RFac9m6VvTHWzhr",
-    "issued_at": "2026-11-07T04:39:12Z",
+    "receipt_id": "be617f5d-8092-43a4-9fb0-2b3c4d5e6f70",
+    "issuer_did": "did:key:z6MkshafHvUdyiNJW14egJ4KpP9159jqXVkGMSsSwfNKZPTN",
+    "principal_did": "did:key:z6Mko79oVdh4SqbwFWJobsKWYXg9439pXog4pte633RzSx3c",
+    "issued_at": "2026-12-06T10:00:00Z",
     "action": {
       "category": "other",
       "human_summary": "Book flight",
       "outcome": "pending",
       "machine_payload": {
+        "action_type_label": "oversight_proposal",
         "version": "sm-oversight/0.2",
-        "policy": "6f5aa123500d22fb103e64c2e6f391337807a4d9567eb8ce02a2620224dd7b70",
+        "policy": "9813868056fd5767a2706dee4c97e2e1e0318f2e03c6a0e47ee64430d553bf3a",
         "request": {
           "fare_minor": 43200,
           "currency": "USD",
@@ -35,33 +36,33 @@
         }
       }
     },
-    "signature": "/7zPnAYhLbYjcqTdhPYUR7dRV/hZMmBZMqmDTujJs7C8SWc1jHUzYVEOBwJ9L8UKd47XtXGp/pEI0ThfANOUBA=="
+    "signature": "e3/2mmWB5YYVHj6OmKFegf9HQoadSlV7zpDD7/wRDIHvkqFhaAyHDaoDUG9LDIV3Hso553w8OJRGxa4szPD7Bg=="
   },
   "decision": {
     "version": "arp/0.1",
-    "receipt_id": "a5c0af5f-1488-4fc1-808e-388e8c69a856",
-    "issuer_did": "did:key:z6MkkTQQeLks3BnS3hkp1FZr4QW9xi1P9RFac9m6VvTHWzhr",
-    "principal_did": "did:key:z6MkkTQQeLks3BnS3hkp1FZr4QW9xi1P9RFac9m6VvTHWzhr",
-    "issued_at": "2026-11-07T04:39:12Z",
+    "receipt_id": "cf7280ae-91a3-44b5-8ac1-3c4d5e6f7081",
+    "issuer_did": "did:key:z6Mko79oVdh4SqbwFWJobsKWYXg9439pXog4pte633RzSx3c",
+    "principal_did": "did:key:z6Mko79oVdh4SqbwFWJobsKWYXg9439pXog4pte633RzSx3c",
+    "issued_at": "2026-12-06T10:01:00Z",
     "action": {
       "category": "decision_made",
       "human_summary": "approve",
       "outcome": "completed",
       "machine_payload": {
         "version": "sm-oversight/0.2",
-        "proposal": "sha256:a49b39687c9c7529d9ff3fd5b0a60756b900cb51efab5f1236451e6b47cdfa41",
-        "policy": "6f5aa123500d22fb103e64c2e6f391337807a4d9567eb8ce02a2620224dd7b70",
+        "proposal": "sha256:9234a701ed0e1e062a32fbcb21939a6f03b1d870cf769a8696d38e9b05662bfc",
+        "policy": "9813868056fd5767a2706dee4c97e2e1e0318f2e03c6a0e47ee64430d553bf3a",
         "decision": "approve",
-        "expires": "2026-11-07T04:49:12.625679+00:00"
+        "expires": "2026-12-06T10:30:00+00:00"
       }
     },
-    "signature": "8c1Rjv6xTZwxE/ObeVQpJU6fiJdQfuWr3Bji9Me0q9jAr3W1nOIC2SqIuI7uro2PNEnNJFbTCQvHedayBnxzAg=="
+    "signature": "rk/cs9NUffoi6pXIYPzW98KnjNB1FhrIDunUYEYaDG/e8Eorq/rjhoTg2/a1piUD1ox4cJ6ikPMNwi8ehplDCg=="
   },
   "votes": [
     {
-      "signer": "did:key:z6MkkTQQeLks3BnS3hkp1FZr4QW9xi1P9RFac9m6VvTHWzhr",
-      "signature": "2Ab4du+FZHaHsAkJP5JjpSVzWgKF+QUcq6RQYDNBhrGNck/2D3gXKfAf4Af6uVskmrnY+TVY3oSxZCdmuxsiAw=="
+      "signer": "did:key:z6Mko79oVdh4SqbwFWJobsKWYXg9439pXog4pte633RzSx3c",
+      "signature": "N3MMzmikDE9PrYlJVhQIApRG28bKqzgiqVjJ/rpBK1CxbLHH3YACv4qGJ3LyRRoWTJKfFnpCO4ASn2xOgygqAg=="
     }
   ],
-  "at": "2026-11-07T04:39:12Z"
+  "at": "2026-12-06T10:05:00+00:00"
 }

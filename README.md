@@ -2,7 +2,7 @@
 
 Verify an owner's or review panel's approval for an exact agent request before the executor makes an external change. The executor supplies its own policy, clock and outgoing arguments. The example books a simulated flight with separate owner, agent and airline keys.
 
-Requires `sm-arp>=0.4.0,<0.5`. Install from a pinned Git commit or run `pip install -e '.[dev]'` in a checkout, then `python examples/propose_approve_verify.py`. The example rejects a changed price and a duplicate booking and verifies the signed executor outcome.
+Requires `sm-arp>=0.8.0,<0.10`. Install from a pinned Git commit or run `pip install -e '.[dev]'` in a checkout, then `python examples/propose_approve_verify.py`. The example rejects a changed price and a duplicate booking and verifies the signed executor outcome.
 
 ## Integration
 
@@ -37,16 +37,16 @@ result = preflight(proposal, decision, votes, policy, request, at=now,
 print(result.ok, result.pq_status, result.pq_reason, result.pq_key_source)
 ```
 
-- Issuing: `propose`, `decide`, `record_outcome`, `vote`, `build_oversight_approval`, `build_oversight_decision` and `add_witness` take `pq_signer` and `include_pq_pub` (default true; false leaves the 1,952-byte key out, and the verifier then needs a resolver).
+- Issuing: `propose`, `decide`, `record_outcome`, `vote`, `build_oversight_approval`, `build_oversight_decision` and `add_witness` take `pq_signer` and `include_pq_pub` (default true; false leaves the 1,952-byte key out, and the verifier then needs a resolver). `add_witness` with `pq_signer` also needs `witness_pq`, a dict it writes the witness's container into; keep it with the gesture and pass it to `verify_quorum` and `inspect_legacy`.
 - Verifying: `preflight`, `inspect_outcome`, `Executor(...)`, `owner.review`, `verify_quorum` and `inspect_legacy` take `pq_policy` (`classical`, `auto` (default), `pq-required`), `pq_key_resolver(signer_did, alg, kid)`, `pq_binding_store`, `pq_trust_inline_pub` and `pq_pin_new`. The same settings apply to every record the verdict rests on. The owner terminal takes `--pq-policy` and `--pq-keys keys.json` (`{"<did:key>": "<multibase ML-DSA key>"}`) and prints the post-quantum status.
 - Results report the post-quantum outcome separately from `ok`: `pq_present`, `pq_status` (`verified` / `failed` / `not-checked`), `pq_reason`, `pq_key_source`, `pq_checks`. `ok=True` with `not-checked` means the verdict rests on Ed25519 only.
-- Receipts carry the container in `extensions`, covered by the Ed25519 signature. Votes and witness entries carry it as a `hybrid_signatures` member that the Ed25519 signature does not cover; their post-quantum key must come from your resolver or a pin (never from the entry's own `pub`, whatever `pq_trust_inline_pub` says), and only `pq-required` (or a pin) notices if it was removed.
+- Receipts carry the container in `extensions`, covered by the Ed25519 signature. Votes carry it as a `hybrid_signatures` member and witnesses in `witness_pq`, beside the gesture; the Ed25519 signature covers neither; their post-quantum key must come from your resolver or a pin (never from the entry's own `pub`, whatever `pq_trust_inline_pub` says), and only `pq-required` (or a pin) notices if it was removed.
 - `pq-required` needs keys you trust: a resolver or pinned keys, one ML-DSA key per reviewer. Configure or pin them early; once Ed25519 can be forged, a key binding is only as good as the record of it made before then. `pq_pin_new` pins only keys from the resolver; a receipt's own `pub` is pinned only with `pq_trust_inline_pub=True` (trust on first use), a vote's or witness's never.
 - `pq_issuer_key_resolver({did: [multibase ML-DSA key, ...]})` takes one or more keys per signer, written as a container's `pub` is. `sm_oversight.pq.issuer_key_resolver({did: raw key bytes})` takes one raw key per signer. Both check every value when the resolver is built: `None`, an empty list, or anything that is not an ML-DSA public key raises, because a listed signer must never get `None`. Asked about an unknown `kid` of a listed signer, both answer with that signer's own key, so the entry fails `kid-mismatch` and the record is rejected under `auto` as under `pq-required`.
 - `pq_trust_inline_pub=True` together with a resolver needs one that can say "this signer is enrolled": both helpers mark theirs; on a resolver of your own, set `__sm_pq_issuer_aware__ = True` once it never returns `None` for a signer it holds keys for. Any other resolver with the switch raises `ValueError`, and so does a `PQContext` built directly with one (any truthy switch counts). The marker is a promise about behaviour: `functools.partial`, a lambda and a bound method that wrap a marked resolver drop it (the call then raises), while `functools.wraps` / `update_wrapper` and `functools.lru_cache` copy it, so such a wrapper must keep the contract (never return `None` for a signer the resolver holds keys for). `pq_verified` is `True` only for keys from your resolver or a pin.
 - A rejected verdict is never reported as post-quantum verified (`pq_reason="verdict-rejected"`). The owner terminal signs with Ed25519 only, so under `--pq-policy pq-required` it checks and then stops without signing, and says why.
 
-Verifiers from 0.3 accept hybrid records unchanged. Details, wire layout and limits: [SPEC.md](SPEC.md), "Post-quantum signatures". Vectors: `conformance/pq/`.
+Verifiers from 0.3, run on sm-arp 0.8 or later, accept none of these records (see Migration). Details, wire layout and limits: [SPEC.md](SPEC.md), "Post-quantum signatures". Vectors: `conformance/pq/`.
 
 ## Migration
 
@@ -54,6 +54,9 @@ Verifiers from 0.3 accept hybrid records unchanged. Details, wire layout and lim
 
 ### 0.4
 
+- **sm-arp 0.8 or later is required** (`>=0.8.0,<0.10`). Proposals carry `action_type_label: "oversight_proposal"`, which sm-arp requires of category `other`; a proposal signed without it (0.3 and earlier) is no longer a valid receipt and is rejected at stage `receipt`. Records written by 0.3 and earlier can be inspected only with the sm-arp they were written against; obtain fresh signatures for anything still outstanding. A 0.3 verifier, run on sm-arp 0.8 or later, rejects the records this version writes.
+- **A witness's post-quantum co-signature is carried in `witness_pq`**, next to the gesture, not inside the witness entry, which sm-arp admits only as `{witness_did, signature}`. Gestures with the container inside the entry are still read.
+- **`inspect_legacy` names the approval's issuer as the trusted grant issuer**, as sm-arp 0.6.1 and later require for a grant not issued by the principal. The issuer is already required to be a trusted reviewer.
 - Optional post-quantum signatures (above). Additive: default output, defaults and the existing API are unchanged. New result fields are excluded from `==`. Verification stage `pq_signature` is new, and a malformed gesture or approval passed to `verify_quorum` / `inspect_legacy` now returns stage `evidence` instead of raising.
 
 ### 0.3 (audit 2026-11)

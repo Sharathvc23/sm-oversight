@@ -119,7 +119,10 @@ def test_duplicate_signer_counts_once() -> None:
 def test_forged_witness_signature_rejected() -> None:
     proposal = _proposal()
     approval = _approval(proposal, [R1, R2])
-    approval["evidence"]["witness_signatures"][1]["signature"] = "AA=="  # corrupt R2's sig
+    # R2's entry with R1's signature: well formed, so sm-arp's schema admits it, but
+    # not R2's signature over the gesture.
+    entries = approval["evidence"]["witness_signatures"]
+    entries[1]["signature"] = entries[0]["signature"]
     q = verify_quorum(approval, m=2, trusted=TRUSTED)
     assert not q.ok and q.valid_count == 1
 

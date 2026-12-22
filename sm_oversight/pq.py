@@ -18,8 +18,10 @@ Two kinds of record carry it, in two places (SPEC.md, "Post-quantum signatures")
   container. Removing or changing it breaks the Ed25519 signature.
 * **Co-signatures** (a ``vote`` of the exact path, a witness entry of the legacy
   quorum). Their Ed25519 signature is over fixed bytes that have no extension
-  point, so the container travels next to it, as the member
-  ``hybrid_signatures`` of the vote or witness object. It is NOT covered by the
+  point, so the container travels next to it: as the member
+  ``hybrid_signatures`` of a vote, and for a witness in ``witness_pq``, a map from
+  witness DID to container kept next to the gesture (the ARP witness entry admits
+  no other member; see ``quorum``). It is NOT covered by the
   Ed25519 signature: removing it leaves a valid classical co-signature. Because
   of that, a co-signature's own ``pub`` is never trusted and never pinned, whatever
   ``pq_trust_inline_pub`` says; its key must come from the resolver or a pin.
@@ -58,7 +60,8 @@ if TYPE_CHECKING:
 #: The ``extensions`` key of a receipt that holds the hybrid container.
 PQ_EXTENSION_KEY = "stellarminds.ai.hybrid_signatures"
 
-#: The member of a vote or witness entry that holds the hybrid container.
+#: The member of a vote that holds the hybrid container (and of a witness entry,
+#: in gestures written before witnesses' containers moved to ``witness_pq``).
 COSIGNATURE_MEMBER = "hybrid_signatures"
 
 #: Purpose tag of a co-signature's post-quantum signing input (see
@@ -70,6 +73,14 @@ PQ_PROFILE = "sm-signing/hybrid/v1"
 
 #: Verification policies. ``auto`` is the default.
 PQ_POLICIES = ("classical", "auto", "pq-required")
+
+#: What this package passes to sm-arp's verifiers. sm-arp (0.5 and later) checks a
+#: receipt's post-quantum container itself under its own ``pq_policy`` (default
+#: ``auto``), but here the caller's policy, resolver and pins are applied by
+#: :class:`PQContext` to every record a verdict rests on. sm-arp is told to check
+#: only the Ed25519 signature, so the caller's settings stay the only post-quantum
+#: check.
+ARP_PQ_POLICY = "classical"
 
 #: ``pq_status`` values. ``not-checked`` is never ``verified``.
 PQ_VERIFIED = "verified"
@@ -953,6 +964,7 @@ class PQContext:
 
 
 __all__ = [
+    "ARP_PQ_POLICY",
     "COSIGNATURE_MEMBER",
     "COSIGNATURE_PURPOSE",
     "MAX_DID_CHARS",

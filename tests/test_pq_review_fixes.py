@@ -302,7 +302,12 @@ def test_rejected_exact_verdict_is_never_reported_verified(b: Bundle) -> None:
 def test_rejected_quorum_is_never_reported_verified(panel: Panel) -> None:
     approval = panel.approval([(R2, True), (R3, False)])
     q = verify_quorum(
-        approval, m=2, trusted=TRUSTED, pq_policy="pq-required", pq_key_resolver=panel.resolver
+        approval,
+        witness_pq=panel.wpq(approval),
+        m=2,
+        trusted=TRUSTED,
+        pq_policy="pq-required",
+        pq_key_resolver=panel.resolver,
     )
     assert not q.ok and q.pq_rejected_witnesses == 1
     assert q.pq_status == "not-checked" and q.pq_reason == "verdict-rejected"

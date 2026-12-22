@@ -20,6 +20,7 @@ from sm_arp import (
 
 from .keys import usable_did, verifying_key
 from .pq import (
+    ARP_PQ_POLICY,
     COSIGNATURE_MEMBER,
     ROLE_DECISION,
     ROLE_OUTCOME,
@@ -41,18 +42,6 @@ VERSION = "sm-oversight/0.2"
 # ARP category "other" requires machine_payload.action_type_label (ARP §4.3), and
 # sm-arp 0.8 and later reject a proposal without one.
 PROPOSAL_LABEL = "oversight_proposal"
-
-
-def _without_label(payload: dict[str, Any]) -> dict[str, Any] | None:
-    """A proposal's payload without its ``action_type_label``, or ``None`` when the
-    label is there and is not :data:`PROPOSAL_LABEL`. Proposals signed before the
-    label was written carry none and are read as before."""
-    if not isinstance(payload, dict):
-        return None
-    rest = {k: v for k, v in payload.items() if k != "action_type_label"}
-    if "action_type_label" in payload and payload["action_type_label"] != PROPOSAL_LABEL:
-        return None
-    return rest
 
 
 def _digest(value: Any) -> str:
@@ -229,7 +218,7 @@ def check_bundle(
         for role, item in ((ROLE_PROPOSAL, proposal), (ROLE_DECISION, decision)):
             if not usable_did(item["issuer_did"]):
                 return OversightResult(False, "receipt", "invalid receipt or principal")
-            result = verify_receipt(item)
+            result = verify_receipt(item, pq_policy=ARP_PQ_POLICY)
             if not result.ok or item["principal_did"] != policy.principal:
                 return OversightResult(False, "receipt", "invalid receipt or principal")
             checked = pq.receipt(role, item)
@@ -250,8 +239,13 @@ def check_bundle(
         ):
             return OversightResult(False, "authority", "unexpected issuer or decision")
         if (
-            _without_label(intent)
-            != {"version": VERSION, "policy": policy.digest(), "request": outgoing}
+            intent
+            != {
+                "action_type_label": PROPOSAL_LABEL,
+                "version": VERSION,
+                "policy": policy.digest(),
+                "request": outgoing,
+            }
             or _digest(intent["request"]) != _digest(outgoing)
             or choice
             != {
@@ -383,7 +377,7 @@ def _inspect_outcome(
         evidence = outcome["action"]["machine_payload"]
         if (
             usable_did(outcome["issuer_did"])
-            and verify_receipt(outcome).ok
+            and verify_receipt(outcome, pq_policy=ARP_PQ_POLICY).ok
             and outcome["issuer_did"] == policy.executor
             and outcome["principal_did"] == policy.principal
             and outcome["action"]["category"] == "attestation_issued"

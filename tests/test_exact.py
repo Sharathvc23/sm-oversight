@@ -1,9 +1,17 @@
+import base64
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sm_arp import Identity, build_action, chain_link, issue_receipt, verify_receipt
+from sm_arp import (
+    Identity,
+    build_action,
+    canonical_bytes,
+    chain_link,
+    issue_receipt,
+    verify_receipt,
+)
 
 from sm_oversight import verify_oversight
 from sm_oversight.exact import (
@@ -142,19 +150,20 @@ def test_proposal_carries_the_arp_label(bundle):
     ("label", "admitted"),
     [
         (PROPOSAL_LABEL, True),
-        (None, True),
+        (None, False),
         ("something_else", False),
         ("Oversight_Proposal", False),
     ],
 )
 def test_preflight_reads_the_label(label, admitted):
-    """A proposal signed before the label was written (None) is read as before."""
+    """Only the oversight label is admitted. A proposal without one, as 0.4.0 and
+    earlier signed it, is not a valid ARP receipt (sm-arp 0.8 and later) and is
+    refused at stage receipt."""
     owner, agent, executor, second = (Identity.generate() for _ in range(4))
     policy = Policy(owner.did, agent.did, executor.did, "book/1", (owner.did, second.did), 2, "r1")
     req = {"fare": 43200, "currency": "USD", "payee": "airline:a"}
-    payload = {"version": VERSION, "policy": policy.digest(), "request": req}
-    if label is not None:
-        payload = {"action_type_label": label, **payload}
+    payload = {"action_type_label": label or "x", "version": VERSION}
+    payload.update(policy=policy.digest(), request=req)
     proposal = issue_receipt(
         agent,
         principal_did=policy.principal,
@@ -162,6 +171,10 @@ def test_preflight_reads_the_label(label, admitted):
             category="other", outcome="pending", human_summary="Book", machine_payload=payload
         ),
     )
+    if label is None:  # signed as 0.4.0 did: no label, which sm-arp no longer issues
+        del proposal["action"]["machine_payload"]["action_type_label"]
+        body = canonical_bytes(proposal, include_signature=False)
+        proposal["signature"] = base64.b64encode(agent.sign(body)).decode("ascii")
     decision = decide(
         owner,
         proposal,
@@ -170,4 +183,7 @@ def test_preflight_reads_the_label(label, admitted):
         expires=(datetime.now(UTC) + timedelta(minutes=5)).isoformat(),
     )
     votes = [vote(key, decision) for key in (owner, second)]
-    assert preflight(proposal, decision, votes, policy, req, at=datetime.now(UTC)).ok is admitted
+    result = preflight(proposal, decision, votes, policy, req, at=datetime.now(UTC))
+    assert result.ok is admitted
+    if label is None:
+        assert result.stage == "receipt"

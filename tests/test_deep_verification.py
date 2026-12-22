@@ -142,13 +142,18 @@ def test_a_proposal_issued_under_a_small_order_key_is_refused() -> None:
 def _proposal_action(policy: Policy, request: dict) -> dict:
     from sm_arp import build_action
 
-    from sm_oversight.exact import VERSION
+    from sm_oversight.exact import PROPOSAL_LABEL, VERSION
 
     return build_action(
         category="other",
         outcome="pending",
         human_summary="s",
-        machine_payload={"version": VERSION, "policy": policy.digest(), "request": request},
+        machine_payload={
+            "action_type_label": PROPOSAL_LABEL,
+            "version": VERSION,
+            "policy": policy.digest(),
+            "request": request,
+        },
     )
 
 

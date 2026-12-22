@@ -205,8 +205,10 @@ def test_a_caller_marked_resolver_is_honoured(b: Bundle) -> None:
 def test_panel_with_the_helper_and_trust_on_first_use() -> None:
     require_pq()
     panel = Panel()
+    approval = panel.approval([(R2, True)])
     q = verify_quorum(
-        panel.approval([(R2, True)]),
+        approval,
+        witness_pq=panel.wpq(approval),
         m=1,
         trusted=TRUSTED,
         pq_policy="pq-required",

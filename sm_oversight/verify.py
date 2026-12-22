@@ -13,6 +13,7 @@ failing open.
 from __future__ import annotations
 
 import warnings
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from dataclasses import field as dc_field
 from typing import TYPE_CHECKING, Any
@@ -21,6 +22,7 @@ from sm_arp import verify_authority_chain, verify_receipt, verify_signature
 
 from .context import APPROVED, OVERSIGHT_KEY
 from .pq import (
+    ARP_PQ_POLICY,
     PQ_FAILED,
     PQ_KEY_INLINE,
     PQ_NOT_CHECKED,
@@ -32,7 +34,7 @@ from .pq import (
     PQContext,
     PQKeyResolver,
 )
-from .quorum import HOSTILE_INPUT_ERRORS, bounded_issuer, check_quorum
+from .quorum import HOSTILE_INPUT_ERRORS, bounded_issuer, check_quorum, with_witness_pq
 
 if TYPE_CHECKING:
     from sm_signing import BindingStore
@@ -107,6 +109,7 @@ def inspect_legacy(
     pq_binding_store: BindingStore | None = None,
     pq_trust_inline_pub: bool = False,
     pq_pin_new: bool = False,
+    witness_pq: Mapping[str, Any] | None = None,
 ) -> OversightResult:
     """Inspect a 0.1-style record: was ``action`` approved by ``approval`` with an
     M-of-N human quorum? Historical evidence only — never permission (SPEC §5).
@@ -131,13 +134,15 @@ def inspect_legacy(
     same for every record checked): stage ``pq_signature`` follows stage 1 (the
     approval, which is also the grant of stage 7) and stage 3 (the executed
     action), and each witness of stage 6 is held to the same policy. A pin is
-    written only when every stage accepted.
+    written only when every stage accepted. ``witness_pq`` carries the witnesses'
+    post-quantum co-signatures next to ``approval`` (``quorum.add_witness``); one
+    written inside a witness entry by sm-oversight 0.4 is read too.
 
     Never raises for hostile records (stage ``evidence``).
     """
     pq = PQContext.of(pq_policy, pq_key_resolver, pq_binding_store, pq_trust_inline_pub, pq_pin_new)
     try:
-        result = _inspect_legacy(action, approval, required_m, trusted_reviewers, pq)
+        result = _inspect_legacy(action, approval, required_m, trusted_reviewers, pq, witness_pq)
     except HOSTILE_INPUT_ERRORS:
         result = OversightResult(False, "evidence", "malformed approval or action")
     return finish(pq, result)
@@ -149,10 +154,14 @@ def _inspect_legacy(
     required_m: int,
     trusted_reviewers: set[str],
     pq: PQContext,
+    witness_pq: Mapping[str, Any] | None,
 ) -> OversightResult:
+    # Witness co-signatures written inside the entries (0.4) move next to the
+    # approval, which is then the ARP receipt sm-arp verifies (stages 1 and 7).
+    approval, witness_pq = with_witness_pq(approval, witness_pq)
     if not bounded_issuer(approval):
         return OversightResult(False, "receipt", "approval receipt invalid: issuer_did unusable")
-    receipt = verify_receipt(approval)
+    receipt = verify_receipt(approval, pq_policy=ARP_PQ_POLICY)
     if not receipt.ok:
         return OversightResult(False, "receipt", f"approval receipt invalid: {receipt.detail}")
     checked = pq.receipt(ROLE_GESTURE, approval)
@@ -160,7 +169,7 @@ def _inspect_legacy(
         return OversightResult(False, "pq_signature", f"approval: {checked.detail}")
     if approval.get("issuer_did") not in trusted_reviewers:
         return OversightResult(False, "issuer", "approval was not issued by a trusted reviewer")
-    if not bounded_issuer(action) or not verify_signature(action).ok:
+    if not bounded_issuer(action) or not verify_signature(action, pq_policy=ARP_PQ_POLICY).ok:
         return OversightResult(False, "signature", "invalid execution signature")
     checked = pq.receipt(ROLE_ACTION, action)
     if not checked.accepted:
@@ -178,11 +187,27 @@ def _inspect_legacy(
     if action.get("action", {}).get("granted_by_receipt_id") != approval.get("receipt_id"):
         return OversightResult(False, "reviews_mismatch", "action does not reference this approval")
 
-    q = check_quorum(approval, m=required_m, trusted=trusted_reviewers, pq=pq, gesture_checked=True)
+    q = check_quorum(
+        approval,
+        m=required_m,
+        trusted=trusted_reviewers,
+        pq=pq,
+        gesture_checked=True,
+        witness_pq=witness_pq,
+    )
     if not q.ok:
         return OversightResult(False, q.stage, q.detail)
 
-    a = verify_authority_chain(action, {approval["receipt_id"]: approval})
+    # The approval is a grant its principal did not sign: a reviewer issued it. The
+    # issuer stage established that the reviewer is one the caller trusts, and sm-arp
+    # (0.6.1 and later, ARP §4.5 step 3a) admits such a grant only for an issuer named
+    # here.
+    a = verify_authority_chain(
+        action,
+        {approval["receipt_id"]: approval},
+        trusted_grant_issuers={approval["issuer_did"]},
+        pq_policy=ARP_PQ_POLICY,
+    )
     if not a.ok:
         return OversightResult(False, "authority", a.detail)
 

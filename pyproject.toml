@@ -28,10 +28,15 @@ dependencies = [
     # witness never invalidates the issuer signature), detach_witnesses is public,
     # vrp reads both witness_did and signer_did, verify_authority_chain
     # authenticates the grant. quorum.py relies on every one of those.
-    # < 0.5: sm-arp 0.5 runs a post-quantum check of its own inside the verifiers
-    # this package calls, so a caller's pq_policy would not be the only one
-    # applied. Lifted in a later release that passes the caller's settings through.
-    "sm-arp>=0.4.0,<0.5",
+    # >= 0.8.0: the receipts this package issues are the ones sm-arp 0.8 accepts
+    # (category "other" carries machine_payload.action_type_label, and a witness
+    # entry carries only witness_did and signature; a witness's post-quantum
+    # co-signature travels next to the gesture as witness_pq). sm-arp 0.5 and later
+    # run a post-quantum check of their own inside the verifiers; this package passes
+    # them pq_policy="classical" (pq.ARP_PQ_POLICY), so the caller's pq_policy,
+    # resolver and pins, applied by PQContext, stay the only one.
+    # < 0.10: the next minor release may change what is accepted.
+    "sm-arp>=0.8.0,<0.10",
 ]
 
 [project.urls]

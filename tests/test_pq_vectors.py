@@ -1,8 +1,13 @@
 """The stored post-quantum vectors (conformance/pq/), checked as stored: by this
 code under every policy, and by the frozen 0.3.0 verifier, which has never heard
-of the container. The old verifier accepts both vectors; it rejects a receipt
-whose container was stripped (the Ed25519 signature covers it) and accepts a vote
-whose sidecar was stripped (it does not)."""
+of the container.
+
+Since 0.4.0 the vectors are records sm-arp 0.8 and later accept: the proposal
+carries ``action_type_label`` and a witness's post-quantum co-signature travels
+next to the gesture. The 0.3.0 verifier, run on that sm-arp, no longer accepts
+them: it reads the proposal's payload without the label, and it checks the
+approval's grant without naming the approver as a trusted issuer. Its quorum
+check, which never looked inside the container, still counts the witnesses."""
 
 from __future__ import annotations
 
@@ -44,38 +49,37 @@ def _bundle(v: dict[str, Any]) -> tuple[Any, ...]:
 # ── the old verifier (runs without the extra) ───────────────────────────────
 
 
-def test_old_verifier_accepts_the_hybrid_booking(booking: dict[str, Any]) -> None:
+def test_every_stored_record_is_a_valid_arp_receipt(
+    booking: dict[str, Any], legacy: dict[str, Any]
+) -> None:
+    for role in ("proposal", "decision", "outcome"):
+        assert verify_receipt(booking[role]).ok  # sm-arp's strict verifier
+    for role in ("approval", "action"):
+        assert verify_receipt(legacy[role]).ok
+    entries = legacy["approval"]["evidence"]["witness_signatures"]
+    assert all(set(entry) == {"witness_did", "signature"} for entry in entries)
+    # Two witnesses co-signed with ML-DSA; their containers are carried beside it.
+    assert list(legacy["witness_pq"]) == [entry["witness_did"] for entry in entries[:2]]
+
+
+def test_old_verifier_refuses_the_labelled_booking(booking: dict[str, Any]) -> None:
     old_policy = old_exact.Policy(**vars(vector_policy(booking)))
     p, d, votes, _, req = _bundle(booking)
-    assert old_exact.preflight(p, d, votes, old_policy, req, at=_at(booking)).ok
-    outcome = old_exact.inspect_outcome(
-        booking["outcome"], p, d, votes, old_policy, req, reserved_at=_at(booking)
-    )
-    assert outcome.ok and outcome.stage == "succeeded"
-    for role in ("proposal", "decision", "outcome"):
-        assert verify_receipt(booking[role]).ok  # strict ARP verifier, sm-arp 0.4
-
-
-def test_old_verifier_on_stripped_carriers(booking: dict[str, Any]) -> None:
-    old_policy = old_exact.Policy(**vars(vector_policy(booking)))
+    r = old_exact.preflight(p, d, votes, old_policy, req, at=_at(booking))
+    assert not r.ok and r.stage == "intent"
     stripped = copy.deepcopy(booking)
     del stripped["proposal"]["extensions"]
     p, d, votes, _, req = _bundle(stripped)
     r = old_exact.preflight(p, d, votes, old_policy, req, at=_at(booking))
-    assert not r.ok and r.stage == "receipt"
-    stripped = copy.deepcopy(booking)
-    for entry in stripped["votes"]:
-        del entry[COSIGNATURE_MEMBER]
-    p, d, votes, _, req = _bundle(stripped)
-    assert old_exact.preflight(p, d, votes, old_policy, req, at=_at(booking)).ok
+    assert not r.ok and r.stage == "receipt"  # the Ed25519 signature covers the container
 
 
-def test_old_verifier_accepts_the_hybrid_legacy_record(legacy: dict[str, Any]) -> None:
+def test_old_verifier_on_the_legacy_record(legacy: dict[str, Any]) -> None:
     trusted = set(legacy["trusted"])
     res = old_verify.inspect_legacy(
         legacy["action"], legacy["approval"], required_m=legacy["m"], trusted_reviewers=trusted
     )
-    assert res.ok and res.stage == "legacy"
+    assert not res.ok and res.stage == "authority"
     assert old_quorum.verify_quorum(legacy["approval"], m=3, trusted=trusted).ok
 
 
@@ -138,15 +142,27 @@ def test_legacy_vector_under_every_policy(legacy: dict[str, Any]) -> None:
         legacy["approval"],
         required_m=2,
         trusted_reviewers=trusted,
+        witness_pq=legacy["witness_pq"],
         pq_policy="pq-required",
         pq_key_resolver=resolver,
     )
     assert res.ok and res.pq_status == "verified"
     q = verify_quorum(
-        legacy["approval"], m=3, trusted=trusted, pq_policy="pq-required", pq_key_resolver=resolver
+        legacy["approval"],
+        m=3,
+        trusted=trusted,
+        witness_pq=legacy["witness_pq"],
+        pq_policy="pq-required",
+        pq_key_resolver=resolver,
     )
     assert not q.ok and q.valid_count == 2 and q.pq_rejected_witnesses == 1
-    q = verify_quorum(legacy["approval"], m=3, trusted=trusted, pq_key_resolver=resolver)
+    q = verify_quorum(
+        legacy["approval"],
+        m=3,
+        trusted=trusted,
+        witness_pq=legacy["witness_pq"],
+        pq_key_resolver=resolver,
+    )
     assert q.ok and q.pq_reason == "no-container"
 
 
