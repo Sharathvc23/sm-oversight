@@ -106,9 +106,10 @@ def test_issuing_with_pq_signer_raises(absent: None) -> None:
         action_category="purchase",
         grant_expires_at="2099-01-01T00:00:00Z",
     )
+    witness_pq: dict[str, Any] = {}
     with pytest.raises(PQUnavailableError):
-        add_witness(approval, agent, pq_signer=fake_signer)
-    assert "witness_signatures" not in approval.get("evidence", {})
+        add_witness(approval, agent, pq_signer=fake_signer, witness_pq=witness_pq)
+    assert "witness_signatures" not in approval.get("evidence", {}) and witness_pq == {}
 
 
 def test_import_and_verify_never_import_the_extra() -> None:

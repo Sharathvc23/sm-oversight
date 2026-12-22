@@ -1,6 +1,6 @@
 # Human oversight protocol 0.2
 
-The local policy digest is lowercase SHA-256 over the JCS representation of Policy fields with sorted reviewer DIDs. The signed pending proposal carries the wire version, policy digest and complete JSON request, and `action_type_label: "oversight_proposal"`, which ARP requires of category `other`. A proposal signed without the label (before 0.4) is read as before; one with any other label is rejected. A completed decision receipt binds the proposal's ARP chain_link, policy digest, decision and expiry. Both receipts bind the principal. The proposal issuer must be the configured agent and the decision issuer an eligible reviewer.
+The local policy digest is lowercase SHA-256 over the JCS representation of Policy fields with sorted reviewer DIDs. The signed pending proposal carries the wire version, policy digest and complete JSON request, and `action_type_label: "oversight_proposal"`, which ARP requires of category `other`. A proposal with any other label is rejected. A proposal signed without the label, as before 0.4, is not a valid ARP receipt under sm-arp 0.8 and later and is rejected at stage `receipt`. A completed decision receipt binds the proposal's ARP chain_link, policy digest, decision and expiry. Both receipts bind the principal. The proposal issuer must be the configured agent and the decision issuer an eligible reviewer.
 
 A vote is standard base64 Ed25519 over the ASCII purpose sm-oversight/0.2/vote, a single zero byte, and the JCS object with decision_digest (the full signed decision chain_link) and signer (the reviewer's DID). Votes travel outside both receipts. The verifier requires distinct enrolled keys, a positive threshold, and proposal issuance <= decision issuance <= trusted time < expiry. Only approve admits preflight. The final request must reproduce the committed arguments. Each operation version defines its own material fields and units.
 
@@ -21,11 +21,12 @@ Every signed record keeps its Ed25519 signature. A record MAY also carry one or 
 | Record | Carrier | Ed25519 covers the container |
 | --- | --- | --- |
 | proposal, decision, executor outcome, approve / deny / escalate gesture, executed action (ARP receipts) | `extensions["stellarminds.ai.hybrid_signatures"]` | yes |
-| vote (exact path), witness entry (legacy quorum) | member `hybrid_signatures` of the vote or witness object | no |
+| vote (exact path) | member `hybrid_signatures` of the vote object | no |
+| witness (legacy quorum) | `witness_pq[witness_did]`, a map carried next to the gesture | no |
 
 **Receipts** carry the container at their sanctioned extension point, inside the issuer-signed body. Signing is nested. (1) The container is put in place with entries holding `alg`, `kid` and `pub` but no `sig`. (2) Each ML-DSA key signs `"sm-signing/hybrid/v1" || 0x00 || C`, where `C = sm_arp.canonical_bytes(receipt, include_signature=False)` computed with every entry's `sig` absent. (3) The `sig` values are filled in. (4) The Ed25519 `signature` is computed as for any receipt, over a body that now includes the full container. Removing or altering the container breaks the Ed25519 signature, and a verifier that does not know the container sees a valid receipt with one more extension. Witnesses sign the issuer-signed bytes (§4), which therefore include the gesture's container.
 
-**Votes and witness entries** have no extension point: their Ed25519 signature is over fixed bytes (the vote bytes defined above; the witness bytes of §4), and changing those bytes would make every 0.3 verifier reject the vote. The container therefore travels next to the Ed25519 signature as the member `hybrid_signatures`, and each ML-DSA key signs `"sm-signing/hybrid/v1" || 0x00 || C`, where
+**Votes and witness entries** have no extension point: their Ed25519 signature is over fixed bytes (the vote bytes defined above; the witness bytes of §4), and changing those bytes would make every 0.3 verifier reject the vote. The container therefore travels next to the Ed25519 signature: for a vote as its member `hybrid_signatures`; for a witness in `witness_pq`, a map from witness DID to container that the holder keeps and passes next to the gesture, because the ARP witness entry admits only `witness_did` and `signature` and sm-arp 0.8 and later reject a gesture whose entry carries anything else. `add_witness(..., pq_signer=..., witness_pq=...)` writes into that map and raises `ValueError` when `pq_signer` is given without it. `verify_quorum` and `inspect_legacy` take `witness_pq`. A gesture written with the container inside its witness entry (development builds before this layout) is still read: the verifiers lift the member out before the receipt check, which changes no signature, since the witness list is outside the issuer's byte commitment and the container does not sign the entry. A container passed in `witness_pq` wins over one found in the entry. Each ML-DSA key signs `"sm-signing/hybrid/v1" || 0x00 || C`, where
 
 ```
 C = "sm-oversight/hybrid-cosignature/v1" || 0x00 || JCS({
@@ -74,7 +75,9 @@ A rejection is stage `pq_signature`. On the legacy path it follows stage `receip
 
 ### Older verifiers
 
-Measured against sm-oversight 0.3.0 (a frozen copy of its verification code runs in the test suite) and the independent JavaScript verifier (`conformance/verify-booking.mjs`): 0.3.0 accepts both vectors in `conformance/pq/` unchanged and the JavaScript verifier accepts the booking vector, because neither looks at the extra receipt extension or the extra vote and witness member. They reject a receipt whose container was removed (its Ed25519 signature fails). They accept a vote or witness whose `hybrid_signatures` was removed; only a verifier with `pq-required` or a pin notices.
+Measured against sm-oversight 0.3.0 (a frozen copy of its verification code runs in the test suite) and the independent JavaScript verifier (`conformance/verify-booking.mjs`). The JavaScript verifier accepts both booking vectors: it does not look at the extra receipt extension or the extra vote member, and it rejects a receipt whose container was removed (its Ed25519 signature fails). A vote whose `hybrid_signatures` was removed, or a witness whose `witness_pq` entry is missing, is accepted by any verifier that does not ask for it; only `pq-required` or a pin notices.
+
+sm-oversight 0.3.0, run on sm-arp 0.8 or later, no longer accepts current records, with or without post-quantum signatures: it compares a proposal's payload without the `action_type_label` that sm-arp now requires (stage `intent`), and it checks a reviewer-issued approval without naming the reviewer as a trusted grant issuer, which sm-arp 0.6.1 and later require (stage `authority` of `inspect_legacy`). Its quorum check still counts the witnesses. Records signed by 0.3.0 or earlier carry an unlabelled proposal, which sm-arp 0.8 and later refuse as a receipt; they can be inspected only with the sm-arp they were written against. `conformance/booking-0.2.json` keeps such a record, byte for byte.
 
 ### Limitations
 
@@ -83,9 +86,9 @@ Measured against sm-oversight 0.3.0 (a frozen copy of its verification code runs
 - Co-signature containers are not covered by Ed25519 (above).
 - SHA-256 (policy digest, `chain_link`, `kid`, the co-signature message digest) is unchanged and out of scope.
 - The owner terminal checks post-quantum signatures but does not create them. With `--pq-policy pq-required` it checks the proposal and panel bundle and then stops without signing, saying why: an Ed25519-only decision or vote could never pass an executor that requires post-quantum signatures.
-- sm-arp is capped below 0.5: sm-arp 0.5 runs its own post-quantum check inside the verifiers this package calls, so the caller's `pq_policy` would not be the only one applied.
+- sm-arp 0.5 and later run a post-quantum check of their own inside `verify_receipt`, `verify_signature` and `verify_authority_chain`. This package calls them with `pq_policy="classical"` (`sm_oversight.pq.ARP_PQ_POLICY`), so the caller's `pq_policy`, resolver and pins are the only post-quantum policy applied, once, to every record.
 
-Vectors: `conformance/pq/booking-hybrid.json` (exact path, every record hybrid, one vote and the decision without `pub`) and `conformance/pq/legacy-hybrid.json` (hybrid gesture and action, two hybrid witnesses and one Ed25519-only witness). Each lists the trusted keys as `pq_keys` (`{signer did: multibase key}`). `conformance/pq/generate.py` regenerates them.
+Vectors: `conformance/booking.json` (exact path, Ed25519 only), `conformance/pq/booking-hybrid.json` (exact path, every record hybrid, one vote and the decision without `pub`) and `conformance/pq/legacy-hybrid.json` (hybrid gesture and action, two hybrid witnesses whose containers are in its `witness_pq`, and one Ed25519-only witness). The post-quantum vectors list the trusted keys as `pq_keys` (`{signer did: multibase key}`). `conformance/pq/generate.py` regenerates all three, byte for byte.
 
 ## Legacy 0.1 wire reference
 
@@ -173,9 +176,9 @@ then that `sm_arp.verify_receipt(gesture)` (strict) accepts the gesture — a ge
 whose own issuer signature does not verify is rejected at stage `receipt` however
 many witnesses it carries. It MUST then count only DISTINCT witness DIDs that are
 in `trusted` and whose signature verifies over the bytes above, and pass iff the
-count ≥ `m`. Since 0.4 a witness entry MAY carry a post-quantum co-signature
-(member `hybrid_signatures`), and a witness whose entry the post-quantum policy
-rejects is not counted (see "Post-quantum signatures").
+count ≥ `m`. Since 0.4 a witness MAY have a post-quantum co-signature, carried
+next to the gesture in `witness_pq`, and a witness whose co-signature the
+post-quantum policy rejects is not counted (see "Post-quantum signatures").
 
 **Ed25519 keys that identify nobody (0.4.0).** A verifier MUST refuse an Ed25519
 public key that encodes a point of small order (any of its encodings) or is not
@@ -209,7 +212,10 @@ with the named stage):
    (a `receipt` failure there is reported under its own stage).
 7. **authority** — `verify_authority_chain(action, {approval.receipt_id: approval})`
    MUST pass (grant signature authenticated, scope covers the action category, not
-   expired, grantee = the agent, principal matches).
+   expired, grantee = the agent, principal matches). The approval is issued by a
+   reviewer, not the principal, so the call names its issuer, already required to
+   be a trusted reviewer at stage **issuer**, as the one trusted grant issuer
+   (`trusted_grant_issuers`, sm-arp 0.6.1 and later).
 
 Since 0.4 a stage **pq_signature** follows stage 1 (the gesture's post-quantum
 signature) and stage 3 (the executed action's), and stage 6 applies the same

@@ -45,16 +45,27 @@ def test_exact_records_byte_identical_to_0_3_0(fixed_clock: None) -> None:
     policy, agent, owner = bundle.policy, bundle.agent, bundle.owner
     old_policy = old_exact.Policy(**vars(policy))
     new_p = propose(agent, policy, bundle.request, summary="Book")
-    old_p = old_exact.propose(agent, old_policy, bundle.request, summary="Book")
     # The proposal differs from 0.3.0's by one member: ARP category "other" requires
-    # machine_payload.action_type_label. Signed with that member added, the 0.3.0
+    # machine_payload.action_type_label, and sm-arp 0.8 and later refuse to issue
+    # 0.3.0's proposal without it. Signed with that member added, the 0.3.0
     # proposal is byte for byte the new one.
-    payload = old_p["action"]["machine_payload"]
+    with pytest.raises(ValueError, match="action_type_label"):
+        old_exact.propose(agent, old_policy, bundle.request, summary="Book")
+    payload = {
+        "version": old_exact.VERSION,
+        "policy": old_policy.digest(),
+        "request": bundle.request,
+    }
     assert new_p["action"]["machine_payload"] == {**payload, "action_type_label": PROPOSAL_LABEL}
     labelled = issue_receipt(
         agent,
         principal_did=policy.principal,
-        action={**old_p["action"], "machine_payload": new_p["action"]["machine_payload"]},
+        action=build_action(
+            category="other",
+            outcome="pending",
+            human_summary="Book",
+            machine_payload={"action_type_label": PROPOSAL_LABEL, **payload},
+        ),
     )
     assert _bytes(new_p) == _bytes(labelled)
     # Every other record is 0.3.0's, given the same proposal.
@@ -117,12 +128,24 @@ def test_gestures_and_witnesses_byte_identical_to_0_3_0(fixed_clock: None) -> No
     assert "extensions" not in denial
 
 
-def test_existing_vector_is_unchanged() -> None:
-    """conformance/booking.json is the 0.2 vector: it must stay byte-identical."""
-    data = (REPO / "conformance" / "booking.json").read_bytes()
+def test_the_0_2_vector_is_kept_as_written() -> None:
+    """conformance/booking-0.2.json is the 0.2 vector, kept byte for byte as a
+    record of what 0.2 to 0.4 signed. Its proposal has no ``action_type_label``,
+    so it is not a valid receipt under sm-arp 0.8 and later and is refused."""
+    from datetime import datetime
+
+    from pq_support import load_vector, vector_policy
+
+    from sm_oversight.exact import preflight
+
+    data = (REPO / "conformance" / "booking-0.2.json").read_bytes()
     assert hashlib.sha256(data).hexdigest() == (
         "e5bad768ca7c9ea2c29c1d7ef45c7c5b32527f7546a030886fdd0fbf4f59fbe4"
     )
+    v = load_vector("../booking-0.2.json")
+    args = (v["proposal"], v["decision"], v["votes"], vector_policy(v), v["request"])
+    r = preflight(*args, at=datetime.fromisoformat(v["at"]))
+    assert not r.ok and r.stage == "receipt"
 
 
 def test_version_bumped() -> None:
@@ -212,9 +235,12 @@ def test_vote_and_witness_carry_a_sidecar_container(pq: None) -> None:
         action_category="purchase",
         grant_expires_at="2099-01-01T00:00:00Z",
     )
-    add_witness(approval, r2, pq_signer=ml_dsa("r2"))
+    witness_pq: dict[str, Any] = {}
+    add_witness(approval, r2, pq_signer=ml_dsa("r2"), witness_pq=witness_pq)
     (witness,) = approval["evidence"]["witness_signatures"]
-    assert set(witness) == {"witness_did", "signature", COSIGNATURE_MEMBER}
+    # The entry is ARP's witness entry; the post-quantum part is carried beside it.
+    assert set(witness) == {"witness_did", "signature"}
+    assert list(witness_pq) == [r2.did] and witness_pq[r2.did]["v"] == 1
     # Witnessing (with or without a post-quantum part) never touches the receipt.
     assert verify_receipt(approval).ok
 

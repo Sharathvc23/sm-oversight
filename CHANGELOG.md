@@ -11,14 +11,37 @@ All notable changes to this project are documented here. The format follows
   `exact.PROPOSAL_LABEL`). ARP requires it of category `other` (ARP §4.3), and
   sm-arp 0.8.0 and later reject a proposal without it, at issue and at
   verification. `preflight` and the owner terminal accept a proposal with this
-  label or, as signed before, with none; any other label is rejected. A proposal
-  is therefore no longer byte-for-byte what 0.3.0 produced, and a 0.3.0 verifier
-  rejects a labelled one. Decisions, votes and outcomes are unchanged.
-- The sm-arp requirement stays `>=0.4.0,<0.5`. Against sm-arp 0.8, two further
-  changes are needed before it can be lifted: the post-quantum sidecar on a witness
-  entry (`evidence.witness_signatures[].hybrid_signatures`) is a member sm-arp 0.8
-  rejects, and since 0.6.1 a reviewer-issued approval authorizes only when its
-  issuer is passed as `trusted_grant_issuers`.
+  label; any other label, or none, is rejected. A proposal is therefore no longer
+  byte-for-byte what 0.3.0 produced, and a 0.3.0 verifier rejects a labelled one.
+  Decisions, votes and outcomes are unchanged.
+- **Requires sm-arp `>=0.8.0,<0.10`** (was `>=0.4.0,<0.5`).
+- **A witness's post-quantum co-signature travels next to the gesture**, in
+  `witness_pq` (a map from witness DID to container), not as a `hybrid_signatures`
+  member of its witness entry: ARP's witness entry is `{witness_did, signature}`
+  and sm-arp 0.8 rejects any other member. `add_witness(..., pq_signer=...)` now
+  needs `witness_pq=` and raises `ValueError` without it; `verify_quorum` and
+  `inspect_legacy` take `witness_pq`. A gesture with the container inside its
+  entry is still read (`quorum.detach_witness_pq`, `quorum.with_witness_pq`); a
+  container passed in `witness_pq` wins. The co-signature bytes are unchanged.
+- **`inspect_legacy` passes the approval's issuer as `trusted_grant_issuers`** to
+  `verify_authority_chain`. sm-arp 0.6.1 and later admit a grant not issued by the
+  principal only from a trusted issuer; the issuer is already required to be a
+  trusted reviewer (stage `issuer`).
+- **sm-arp's own post-quantum check is turned off where this package calls it**
+  (`pq_policy="classical"`, `pq.ARP_PQ_POLICY`), so the caller's `pq_policy`,
+  resolver and pins stay the only post-quantum policy applied.
+- **Vectors.** `conformance/booking.json` is regenerated (labelled proposal) and is
+  now written by `conformance/pq/generate.py`; the 0.2 vector is kept, byte for
+  byte, as `conformance/booking-0.2.json`. The post-quantum vectors are regenerated
+  with labelled proposals, and `legacy-hybrid.json` carries `witness_pq`.
+
+### Compatibility
+- Records written by 0.3.0 and earlier carry an unlabelled proposal, which sm-arp
+  0.8 and later reject as a receipt: `preflight` and `inspect_outcome` refuse them
+  at stage `receipt`. Inspect them with the sm-arp they were written against.
+- sm-oversight 0.3.0, run on sm-arp 0.8 or later, rejects the records this version
+  writes: a labelled proposal at stage `intent`, a reviewer-issued approval at
+  stage `authority`. Its quorum check still counts the witnesses.
 
 ## [0.4.0] — unreleased
 

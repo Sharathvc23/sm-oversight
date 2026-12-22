@@ -18,6 +18,7 @@ from sm_arp import Identity, chain_link, verify_receipt
 from .exact import PROPOSAL_LABEL, VERSION, Policy, Receipt, decide, preflight, vote
 from .keys import usable_did
 from .pq import (
+    ARP_PQ_POLICY,
     PQ_POLICIES,
     PQ_VERIFIED,
     ROLE_PROPOSAL,
@@ -87,7 +88,10 @@ def review_report(
 
 
 def _review(proposal: Receipt, policy: Policy, pq: PQContext) -> str:
-    if not usable_did(proposal["issuer_did"]) or not verify_receipt(proposal).ok:
+    if (
+        not usable_did(proposal["issuer_did"])
+        or not verify_receipt(proposal, pq_policy=ARP_PQ_POLICY).ok
+    ):
         raise ValueError("invalid proposal signature")
     checked = pq.receipt(ROLE_PROPOSAL, proposal)
     if not checked.accepted:
@@ -99,10 +103,10 @@ def _review(proposal: Receipt, policy: Policy, pq: PQContext) -> str:
         or proposal["principal_did"] != policy.principal
         or action["category"] != "other"
         or action["outcome"] != "pending"
-        or payload.get("action_type_label", PROPOSAL_LABEL) != PROPOSAL_LABEL
+        or payload.get("action_type_label") != PROPOSAL_LABEL
         or payload.get("version") != VERSION
         or payload.get("policy") != policy.digest()
-        or set(payload) - {"action_type_label"} != {"version", "request", "policy"}
+        or set(payload) != {"action_type_label", "version", "request", "policy"}
     ):
         raise ValueError("proposal outside local policy")
     return json.dumps(
